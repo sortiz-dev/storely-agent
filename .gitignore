@@ -1,0 +1,10 @@
+# Storely — base (se ampliará al generar Laravel en Fase 0)
+.DS_Store
+.env
+.env.*
+/vendor/
+/node_modules/
+/public/build/
+/storage/*.key
+.idea/
+.vscode/
