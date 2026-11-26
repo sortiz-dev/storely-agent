@@ -6,8 +6,10 @@
 Fase 1. Mockups `s-inicio`, `s-pos`, `s-cobro`, `s-productos`, `s-producto-form`, `s-caja`, `s-recursos`, `s-reportes`, `s-inventario`, `s-kardex`, `s-conteo`, `s-etiquetas`, `s-devoluciones`, `s-preventas`, `s-proveedores`, `s-caja-mov`, `s-turnos`, `s-reportes-detalle`, `s-reportes-inv`, `s-clientes-ficha`, `s-fiado`, `s-equipo`, `s-onb-import`, `s-onb-packs` (base), `s-traslado`, `s-compra-devolucion`.
 
 ## 2.1 Catálogo e importación
-- [ ] `Modules/Pos`: producto por cantidad vs single por unidad. Atributos TCG (set/condición/idioma/foil) definen inventario.
-- [ ] DataTable única: filtros, stock, estados, paginación server-side. Singles conviven con sellado/cafetería.
+- [x] `Modules/Pos` genérico: producto por unidades de un SKU (`price_cents`, `sku`, `barcode`, categoría, stock por sucursal) y `is_visible_in_store` para publicarlo o esconderlo en la tienda. Nada de TCG aquí: sirve igual a retail, cafetería o TCG.
+- [x] `Modules/Tcg` como vertical aparte: `tcg_cards` guarda la impresión de Scryfall (`scryfall_id`, set, número, colores, rareza, imágenes, precio de referencia) y `tcg_inventory` la variante vendible por sucursal (condición, idioma, foil, precio, cantidad, visibilidad). La vitrina filtra por set y color.
+- [x] Importador Scryfall: `ScryfallClient` + `TcgCardImporter` (idempotente por `scryfall_id`), comando `tcg:import "set:blb"` dentro del tenant con `tenants:run`.
+- [ ] UI del catálogo: DataTable POS (filtros, stock, paginación server-side) con toggle de visibilidad, y pantalla TCG de búsqueda en Scryfall, alta de singles y decks. Singles y sellado no comparten tabla ni filtros.
 - [ ] Importador Excel real: drop, stats (crear/actualizar/errores), preview fila a fila, duplicados (omitir/actualizar/crear), sin precio se omiten sin bloquear, reporte errores descargable, reimportar no duplica, job background. Probar con Excel piloto real (1k+ filas).
 - [ ] Etiquetas 38×25 con precio/SKU/EAN desde producto, plantilla imprimible. Sin Word.
 
