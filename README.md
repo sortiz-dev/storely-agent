@@ -1,35 +1,8 @@
 # Storely — SaaS multi-negocio multi-tenant
 
-Plataforma SaaS para pequeños y medianos negocios en Colombia (expansible a más países):
-POS, restaurante, TCG store + PC gaming, consultorio psicología, nutrición, gym, parking, etc.
+> Documentación fuente de verdad en [`docs/`](docs/README.md).
+> Estado: fases 0–1 implementadas. La aplicación Laravel + Inertia vive en [`code/storely`](code/storely).
 
-- Prod: `storely.cc` — QA: `storely.sbs`
-- Moneda inicial: COP (es-CO). Multi-país / multi-moneda desde el diseño.
-- Idiomas: Español (defecto) + Inglés.
-- Stack previsto: Laravel 13 + React Starter Kit (Inertia, React 19, TS, Tailwind, shadcn/ui), `stancl/tenancy`, `nwidart/laravel-modules`, Spatie, PostgreSQL (schema per tenant), Redis, Meilisearch + Scout, storage S3-compatible (recomendado: Cloudflare R2), Coolify + GitHub Actions, Docker (dev) + Valet (subdominios locales).
-- PWA con soporte offline. Agente local para impresoras térmicas (soporte progresivo).
-
-> Estado actual: **fase de estructuración y documentación. Aún no hay código de aplicación.**
-
-## Documentación
-
-Toda la definición vive en [`docs/`](./docs/README.md):
-
-1. Visión y alcance
-2. Arquitectura y stack
-3. Estructura del repo
-4. Modelo de tenancy (company → branches, login por subdominio)
-5. Roles y permisos
-6. Verticales de negocio
-7. i18n + temas
-8. Infraestructura y DevOps
-9. Agente de impresión
-10. PWA offline
-11. Plan por fases
-12. Decisiones pendientes
-
-## Reglas de trabajo
-
-- No se escribe código de aplicación hasta aprobar los docs y el plan por fases.
-- `docs/11-decisiones-pendientes.md` es la lista oficial de preguntas abiertas.
-- Todo cambio de alcance se documenta primero.
+- Proyecto: ver [`docs/README-proyecto.md`](docs/README-proyecto.md)
+- Índice docs: [`docs/README.md`](docs/README.md)
+- Plan detallado por fase: [`docs/plan-desarrollo/`](docs/plan-desarrollo/README.md)

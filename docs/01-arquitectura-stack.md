@@ -25,14 +25,15 @@
 - `spatie/laravel-activitylog` — auditoría.
 - `spatie/laravel-medialibrary` — media sobre R2/S3 (alternativa a gestión manual).
 - `spatie/laravel-data` o API Resources — DTOs.
-- Laravel oficiales según necesidad: Scout, Socialite (Google login futuro), Cashier/Paddle (billing futuro),
+- Laravel oficiales según necesidad: Scout, Socialite (Google login futuro), billing propio sobre Wompi (fuentes de pago + webhooks; Cashier no soporta Wompi),
   Pulse/Horizon/Telescope (observabilidad en dev/QA).
 
 > Regla: ninguna librería nueva entra sin caso de uso en `05` o `10`. Evitar sobre-ingeniería.
 
 ## Frontera central / tenant
 
-- **Central:** `domains`, `tenants`, `users_central` (solo plataforma + índice de cuentas), planes/billing futuro.
-- **Tenant (schema):** companies, branches, users, roles, inventory, sales, appointments, memberships, etc.
-- Usuarios operativos viven **en el tenant** para rotar entre sucursales. La cuenta central solo guarda
-  identidad de acceso + a qué tenants pertenece (ver `03-modelo-tenancy.md`).
+- **Central:** `domains`, `tenants`, `users`, `tenant_memberships`, `tenant_settings`, planes/billing futuro.
+- **Tenant (schema):** companies, branches, company_packs, company_invitations, roles/permissions,
+  inventory, sales, appointments, etc.
+- La identidad vive **en central** (`users` + `tenant_memberships`); el schema del tenant guarda
+  el perfil operativo y los datos del negocio (ver `03-modelo-tenancy.md`).

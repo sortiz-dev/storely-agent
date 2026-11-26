@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="es" data-style="vega" data-base="zinc" data-theme="emerald" data-radius="default" data-mode="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Storely · Mockups shadcn/ui</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="viewer">
+  <header id="topbar">
+    <div class="logo"><i>S</i> Storely</div>
+    <span class="slash"></span>
+    <span class="crumb" id="crumb">Mockups <span class="slashholder">/</span></span>
+    <div class="spacer"></div>
+    <span class="presetpill" id="presetpill"></span>
+    <button class="btn btn-outline btn-sm" data-prev>←</button>
+    <button class="btn btn-outline btn-sm" data-next>→</button>
+    <button class="btn btn-sm" data-open-customizer>Personalizar preset</button>
+  </header>
+
+  <div id="shell">
+    <aside id="nav">
+      <div class="navhead"><span>Pantallas</span><span class="badge badge-brand">41</span></div>
+      <nav id="navlinks"></nav>
+      <div class="navfoot">
+        <div class="hint">Sistema shadcn/ui · 8 estilos · 7 base colors · 18 temas.<br>Navega con <span class="kbd">←</span> <span class="kbd">→</span>.</div>
+        <button class="btn btn-outline btn-sm btn-block" data-open-customizer>Comparar temas y estilos</button>
+      </div>
+    </aside>
+
+    <section id="stagewrap">
+      <div id="stage"><div id="canvas"></div></div>
+      <footer id="screenfoot">
+        <span id="screenpurpose"></span>
+        <span class="mono" id="screendoc"></span>
+        <div class="chips" id="screenblocks"></div>
+        <span class="zoom" id="zoomlabel"></span>
+      </footer>
+    </section>
+  </div>
+</div>
+
+<div id="customizer"></div>
+
+<script src="screens/_ui.js"></script>
+<script src="screens/acceso.js"></script>
+<script src="screens/onboarding.js"></script>
+<script src="screens/operacion.js"></script>
+<script src="screens/gestion.js"></script>
+<script src="screens/comunidad.js"></script>
+<script src="screens/verticales.js"></script>
+<script src="screens/sistema.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

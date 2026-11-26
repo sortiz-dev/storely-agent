@@ -1,6 +1,8 @@
 # 10 — Plan por fases
 
 > Nada de código hasta aprobar Fases 0–1. Cada fase cierra con demo en QA (`storely.sbs`).
+>
+> Detalle ejecutable por fase en [`plan-desarrollo/`](plan-desarrollo/README.md). Este doc es el resumen.
 
 ## Fase 0 — Cimientos (1–2 sem)
 
@@ -36,7 +38,7 @@
 ## Fase 5 — PWA offline + billing + hardening (3 sem)
 
 - [ ] Outbox offline POS/parking, idempotencia, reconciliación.
-- [ ] Planes/límites, billing (Paddle/Stripe por definir), 2FA, backups, observabilidad.
+- [ ] Planes/límites, billing propio sobre Wompi (doc 13 §10), 2FA, backups, observabilidad.
 - [ ] Beta cerrada CO → prod `storely.cc`.
 
 ## Futuro (no MVP)

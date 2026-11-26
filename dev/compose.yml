@@ -1,0 +1,139 @@
+# Storely · servicios de desarrollo
+#
+# Solo infraestructura: la app Laravel corre en el host (Valet / php artisan serve).
+# Administración: ./manage.sh   ·   atajo: docker compose up -d
+name: storely
+
+services:
+  # PostgreSQL 16 — schema por tenant (stancl/tenancy)
+  pgsql:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-storely}
+      POSTGRES_USER: ${POSTGRES_USER:-storely}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-storely}
+      POSTGRES_TEST_DB: ${POSTGRES_TEST_DB:-storely_test}
+      TZ: ${TZ:-America/Bogota}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    networks:
+      - storely
+
+  # Redis 7 — caché, sesiones y colas
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "300 10"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - storely
+
+  # Meilisearch v1 — búsqueda (Laravel Scout)
+  meilisearch:
+    image: getmeili/meilisearch:v1.15
+    restart: unless-stopped
+    environment:
+      MEILI_ENV: development
+      MEILI_MASTER_KEY: ${MEILISEARCH_KEY:-storely_dev_master_key}
+      MEILI_NO_ANALYTICS: "true"
+    ports:
+      - "127.0.0.1:${MEILISEARCH_PORT:-7700}:7700"
+    volumes:
+      - meilidata:/meili_data
+    networks:
+      - storely
+
+  # MinIO — API compatible con S3 (espejo local de Cloudflare R2).
+  # MinIO dejó de publicar imágenes (Hub y Quay cerrados en sep-2026), así que
+  # se usa Silo, fork AGPL mantenido y drop-in: mismos MINIO_ROOT_*, mismo
+  # comando `server /data`, misma consola y mismo formato en disco.
+  minio:
+    image: pgsty/silo:RELEASE.2026-11-12T00-00-00Z
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-storely}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-storelysecret}
+      TZ: ${TZ:-America/Bogota}
+    ports:
+      - "127.0.0.1:${MINIO_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - miniodata:/data
+    networks:
+      - storely
+
+  # Crea el bucket y lo deja público para servirlo en dev. Corre una vez.
+  minio-init:
+    image: pgsty/mc:RELEASE.2026-11-12T00-00-00Z
+    depends_on:
+      minio:
+        condition: service_started
+    restart: "no"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-storely}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-storelysecret}
+      MINIO_BUCKET: ${MINIO_BUCKET:-storely}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        until mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" >/dev/null 2>&1; do
+          sleep 2
+        done
+        mc mb --ignore-existing "local/$$MINIO_BUCKET"
+        mc anonymous set download "local/$$MINIO_BUCKET" >/dev/null 2>&1 || true
+        echo "bucket $$MINIO_BUCKET listo"
+    networks:
+      - storely
+
+  # Mailpit — SMTP local + bandeja web
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    environment:
+      MP_DATABASE: /data/mailpit.db
+      MP_MAX_MESSAGES: "5000"
+      TZ: ${TZ:-America/Bogota}
+    ports:
+      - "127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025"
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
+    volumes:
+      - mailpitdata:/data
+    networks:
+      - storely
+
+networks:
+  storely:
+    name: storely-dev
+
+volumes:
+  pgdata:
+    name: storely-dev-pgdata
+  redisdata:
+    name: storely-dev-redisdata
+  meilidata:
+    name: storely-dev-meilidata
+  miniodata:
+    name: storely-dev-miniodata
+  mailpitdata:
+    name: storely-dev-mailpitdata
