@@ -1,15 +1,9 @@
 # Storely — repo del agente: documentación, planes y entorno local
 .DS_Store
 
-# La app Laravel es su propio repo (github.com/sortiz-dev/storely)
-/code/
-/register-preview.png
 .env
 .env.*
 !dev/.env.example
-/vendor/
-/node_modules/
-/public/build/
-/storage/*.key
+*.key
 .idea/
 .vscode/

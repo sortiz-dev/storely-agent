@@ -9,7 +9,9 @@ Fase 1. Mockups `s-inicio`, `s-pos`, `s-cobro`, `s-productos`, `s-producto-form`
 - [x] `Modules/Pos` genérico: producto por unidades de un SKU (`price_cents`, `sku`, `barcode`, categoría, stock por sucursal) y `is_visible_in_store` para publicarlo o esconderlo en la tienda. Nada de TCG aquí: sirve igual a retail, cafetería o TCG.
 - [x] `Modules/Tcg` como vertical aparte: `tcg_cards` guarda la impresión de Scryfall (`scryfall_id`, set, número, colores, rareza, imágenes, precio de referencia) y `tcg_inventory` la variante vendible por sucursal (condición, idioma, foil, precio, cantidad, visibilidad). La vitrina filtra por set y color.
 - [x] Importador Scryfall: `ScryfallClient` + `TcgCardImporter` (idempotente por `scryfall_id`), comando `tcg:import "set:blb"` dentro del tenant con `tenants:run`.
-- [ ] UI del catálogo: DataTable POS (filtros, stock, paginación server-side) con toggle de visibilidad, y pantalla TCG de búsqueda en Scryfall, alta de singles y decks. Singles y sellado no comparten tabla ni filtros.
+- [x] Panel POS: tabla del catálogo con búsqueda (nombre/SKU/código), filtro por categoría y visibilidad, stock por sucursal, paginación server-side, alta/edición y switch «en tienda» por producto.
+- [x] Panel TCG: buscador de Scryfall (nombre, set, color, rareza), alta de singles por condición/idioma/foil/precio/cantidad y decks con sus cartas y precio propio. Singles y sellado no comparten tabla ni filtros.
+- [ ] Completar TCG: filtros por set/color en el listado del panel ya existen; falta importación por set completo y publicación de decks en la tienda.
 - [ ] Importador Excel real: drop, stats (crear/actualizar/errores), preview fila a fila, duplicados (omitir/actualizar/crear), sin precio se omiten sin bloquear, reporte errores descargable, reimportar no duplica, job background. Probar con Excel piloto real (1k+ filas).
 - [ ] Etiquetas 38×25 con precio/SKU/EAN desde producto, plantilla imprimible. Sin Word.
 

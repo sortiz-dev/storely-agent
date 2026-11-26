@@ -14,7 +14,7 @@
 #   ./manage.sh psql               consola SQL
 #   ./manage.sh redis              redis-cli
 #   ./manage.sh urls               endpoints y credenciales
-#   ./manage.sh env [--raw]        variables para code/storely/.env
+#   ./manage.sh env [--raw]        variables para ../storely/.env
 #   ./manage.sh doctor             diagnóstico del entorno
 #   ./manage.sh pull               actualiza imágenes
 #   ./manage.sh reset              borra contenedores y volúmenes
@@ -28,7 +28,7 @@ ROOT_DIR="$(cd "$DEV_DIR/.." && pwd)"
 COMPOSE_FILE="$DEV_DIR/compose.yml"
 ENV_FILE="$DEV_DIR/.env"
 ENV_TEMPLATE="$DEV_DIR/.env.example"
-APP_ENV="$ROOT_DIR/code/storely/.env"
+APP_ENV="$ROOT_DIR/../storely/.env"
 PROJECT_NAME="storely"
 SERVICES="pgsql redis meilisearch minio mailpit"
 
@@ -540,12 +540,12 @@ cmd_env() {
   local raw=0
   [ "${1:-}" = "--raw" ] && raw=1
   if [ "$raw" = 0 ]; then
-    printf '\n  %s▸%s Variables para %scode/storely/.env%s\n\n' \
+    printf '\n  %s▸%s Variables para %s../storely/.env%s\n\n' \
       "$C_TITLE" "$C_RESET" "$C_BOLD" "$C_RESET"
   fi
   app_env_snippet | sed 's/^/  /'
   if [ "$raw" = 0 ]; then
-    printf '\n  %s·%s solo el bloque: %s./manage.sh env --raw >> code/storely/.env%s\n' \
+    printf '\n  %s·%s solo el bloque: %s./manage.sh env --raw >> ../storely/.env%s\n' \
       "$C_DIM" "$C_RESET" "$C_BOLD" "$C_RESET"
     if command -v pbcopy >/dev/null 2>&1 && [ -t 0 ] && [ -t 1 ]; then
       printf '  %s¿copiar al portapapeles? [s/N]%s ' "$C_DIM" "$C_RESET"
@@ -636,12 +636,12 @@ cmd_doctor() {
     local connection
     connection="$(grep -E '^DB_CONNECTION=' "$APP_ENV" | head -1 | cut -d= -f2)"
     if [ "$connection" = "pgsql" ]; then
-      report_line ok "code/storely/.env" "DB_CONNECTION=pgsql"
+      report_line ok "../storely/.env" "DB_CONNECTION=pgsql"
     else
-      report_line warn "code/storely/.env" "DB_CONNECTION=${connection:-vacío} · corre ./manage.sh env"
+      report_line warn "../storely/.env" "DB_CONNECTION=${connection:-vacío} · corre ./manage.sh env"
     fi
   else
-    report_line warn "code/storely/.env" "no existe todavía"
+    report_line warn "../storely/.env" "no existe todavía"
   fi
 
   printf '\n'
@@ -757,7 +757,7 @@ MENU_HINTS=(
   "psql en el contenedor"
   "redis-cli"
   "mailpit, minio, meilisearch"
-  "bloque para code/storely/.env"
+  "bloque para ../storely/.env"
   "docker, puertos, app .env"
   "docker compose pull"
   "elimina contenedores y volúmenes"
@@ -831,7 +831,7 @@ usage() {
     psql                consola SQL en postgres
     redis               redis-cli
     urls                endpoints y credenciales
-    env [--raw]         variables para code/storely/.env
+    env [--raw]         variables para ../storely/.env
     doctor              diagnóstico del entorno
     pull                actualiza las imágenes
     reset               borra contenedores y volúmenes
