@@ -11,7 +11,11 @@ Fase 1. Mockups `s-inicio`, `s-pos`, `s-cobro`, `s-productos`, `s-producto-form`
 - [x] Importador Scryfall: `ScryfallClient` + `TcgCardImporter` (idempotente por `scryfall_id`), comando `tcg:import "set:blb"` dentro del tenant con `tenants:run`.
 - [x] Panel POS: tabla del catálogo con búsqueda (nombre/SKU/código), filtro por categoría y visibilidad, stock por sucursal, paginación server-side, alta/edición y switch «en tienda» por producto.
 - [x] Panel TCG: buscador de Scryfall (nombre, set, color, rareza), alta de singles por condición/idioma/foil/precio/cantidad y decks con sus cartas y precio propio. Singles y sellado no comparten tabla ni filtros.
-- [ ] Completar TCG: filtros por set/color en el listado del panel ya existen; falta importación por set completo y publicación de decks en la tienda.
+- [x] Separadores de singles por expansión o con nombre propio; dentro se agrega desde el inventario global, desde una búsqueda en Scryfall o desde una URL de Scryfall.
+- [x] Importación de decks desde un enlace público de Moxfield o desde texto plano, con autocompletado de nombres de carta en el buscador de singles.
+- [x] Decks publicados en la tienda pública bajo «Decks personalizados» (nombre, descripción, precio y cantidad de cartas), con interruptor de visibilidad por deck.
+- [x] Datos de prueba por negocio: `php artisan tenants:seed --class=DemoCatalogSeeder --force` (9 productos, 9 cartas con inventario, 3 separadores y 2 decks).
+- [ ] Completar TCG: importación de un set completo y sincronización de precios de referencia.
 - [ ] Importador Excel real: drop, stats (crear/actualizar/errores), preview fila a fila, duplicados (omitir/actualizar/crear), sin precio se omiten sin bloquear, reporte errores descargable, reimportar no duplica, job background. Probar con Excel piloto real (1k+ filas).
 - [ ] Etiquetas 38×25 con precio/SKU/EAN desde producto, plantilla imprimible. Sin Word.
 
