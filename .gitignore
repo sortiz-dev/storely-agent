@@ -7,3 +7,8 @@
 *.key
 .idea/
 .vscode/
+
+# Agente de impresion: configuracion local con el token de la caja
+agent/storely-agent.json
+agent/node_modules/
+agent/*.bin
