@@ -86,6 +86,14 @@ Implicación docs: completa `03-modelo-tenancy.md` (doble puerta) + `04-roles-pe
 ### Cobro mixto (11)
 - Efectivo + tarjeta, vuelto, dos salidas: cobrar+imprimir / cobrar sin imprimir. **Idempotency key reutilizada si cajero reintenta.**
 
+### Salón: venta del día (nuevo, 28-nov-2026)
+- El POS cubre **todo el catálogo**: búsqueda server-side por nombre, SKU o código de barras y filtro por categoría, con paginación de 24 y “cargar más”. Nada de cortar en 200 productos.
+- Entrada a **Salón** desde el sidebar. Arriba: cuentas abiertas, por cobrar, abonado hoy y cerradas hoy. Buscador por nombre o nota y tarjetas con tiempo, ítems, total, abonado y saldo.
+- **Abrir cuenta** registra nombre, cliente del club opcional y nota (mesa/PC). Los consumos se agregan después, con marca “incluido” para cover/cortesía/premio: descuenta stock y queda en $0.
+- La cuenta vive **entre turnos**: se puede abonar una parte y pagar el resto en otra visita. Al saldo $0 se convierte en un solo ticket con todos sus pagos enlazados; los puntos se abonan una vez al cerrar.
+- El pago acepta varias líneas (efectivo/tarjeta/transferencia), puntos del club y premios. También se puede cobrar una cuenta de $0 (solo cortesías) para cerrarla.
+- **Caja:** el detalle del turno (fondo, efectivo esperado, tickets, cuentas abiertas, totales por método y movimientos) se consulta desde el chip de caja abierta del POS, sin salir de la venta. Solo se cierra a mano; las cuentas abiertas siguen pendientes al cerrar y se cobran en el turno siguiente.
+
 ## 4. Gestión, inventario, caja (12–30)
 
 - **Productos lista (12):** una sola DataTable, filtros, stock, estados, paginación server-side. Singles conviven con sellado/cafetería.
