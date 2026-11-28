@@ -6,18 +6,47 @@ ni datos del negocio.
 
 Diseño y alcance: [`../docs/08-agente-impresion.md`](../docs/08-agente-impresion.md).
 
-## Arrancar
+## Instalar en la caja
+
+El agente se compila a un binario con Bun. No hace falta Node ni Bun en la caja.
 
 ```bash
 cd code/storely-agent/agent
-bun install   # no tiene dependencias; solo valida el paquete
-bun start
+bun run build          # macOS arm64/x64 y Windows x64 en dist/
 ```
 
-La primera ejecución crea `storely-agent.json` con un token de instalación y lo
-imprime en la consola. Ese token se pega en **Storely → Ajustes → Impresión**.
+macOS (sin sudo, deja un LaunchAgent con `KeepAlive`):
 
-Variables disponibles:
+```bash
+bash scripts/install-macos.sh
+```
+
+Windows (sin administrador, deja el arranque en la carpeta Inicio):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
+```
+
+El instalador copia el binario a la carpeta de datos del usuario, genera el
+token y lo imprime. Ese token se pega en **Storely → Ajustes → Agente e
+impresoras**. El agente arranca con la sesión y, si se cae, el sistema lo
+levanta otra vez.
+
+Configuración estable (no depende de la carpeta donde se ejecute):
+
+- macOS: `~/Library/Application Support/Storely/agent/storely-agent.json`
+- Windows: `%APPDATA%\Storely\agent\storely-agent.json`
+- Linux: `~/.config/storely-agent/storely-agent.json`
+
+## Desarrollo
+
+```bash
+bun install   # no tiene dependencias; solo valida el paquete
+bun start     # o bun --hot src/main.ts
+bun test
+```
+
+La primera ejecución crea el JSON con un token de instalación. Variables:
 
 | Variable | Uso |
 | --- | --- |
@@ -25,10 +54,24 @@ Variables disponibles:
 | `STORE_AGENT_TOKEN` | Pisa el token del archivo. |
 | `STORE_AGENT_CONFIG` | Ruta del JSON de configuración. |
 | `STORE_AGENT_ORIGINS` | Orígenes extra permitidos, separados por coma. |
+| `STORE_AGENT_UPDATE_URL` | Manifiesto de actualizaciones. |
+| `STORE_AGENT_AUTO_UPDATE` | `1` para aplicar la actualización al arrancar. |
+
+`storely-agent --init` genera el token y sale sin abrir el puerto; es lo que
+usan los instaladores.
 
 ## Impresoras
 
-`storely-agent.json` permite varias impresoras y enruta por documento:
+Dos caminos:
+
+- **Colas del sistema**: el panel lista las impresoras instaladas en la caja
+  (`lpstat` en macOS/Linux, `Get-Printer` en Windows) con el id
+  `system:<nombre>`. Es el camino recomendado para USB.
+- **Impresoras del JSON**: TCP/RAW (red), archivo o cola con nombre fijo.
+
+En el panel cada impresora recibe nombre, ancho (58/80 mm) y si abre cajón. El
+enrutamiento por documento decide qué impresora recibe ticket, comanda o
+etiqueta; el ancho viaja en cada trabajo.
 
 ```json
 {
@@ -41,29 +84,15 @@ Variables disponibles:
       "document": "ticket",
       "width": 58,
       "transport": { "type": "tcp", "host": "192.168.1.50", "port": 9100 }
-    },
-    {
-      "id": "cocina",
-      "name": "Comandas 80 mm",
-      "document": "command",
-      "width": 80,
-      "transport": { "type": "spool", "queue": "EPSON_TM_T20" }
-    },
-    {
-      "id": "pruebas",
-      "name": "Archivo local",
-      "document": "label",
-      "transport": { "type": "file", "path": "/tmp/storely-label.bin" }
     }
-  ]
+  ],
+  "update_url": "https://ejemplo.test/storely-agent/latest.json",
+  "auto_update": true
 }
 ```
 
-Transportes:
-
-- `tcp`: térmica de red por el puerto RAW (9100). Es el camino recomendado.
-- `spool`: cola de CUPS (`lp -o raw`). macOS/Linux; Windows aún no.
-- `file`: escribe los bytes en un archivo. Útil para probar sin impresora.
+Transportes del JSON: `tcp` (RAW 9100), `spool` (CUPS en macOS/Linux,
+winspool RAW en Windows) y `file` (pruebas sin impresora).
 
 ## API
 
@@ -72,12 +101,16 @@ Todas las rutas salvo `/health` piden `X-Storely-Token`.
 ```bash
 curl http://127.0.0.1:9100/health
 curl -H "X-Storely-Token: $TOKEN" http://127.0.0.1:9100/printers
+curl -H "X-Storely-Token: $TOKEN" http://127.0.0.1:9100/jobs?limit=20
+curl -H "X-Storely-Token: $TOKEN" http://127.0.0.1:9100/update?force=1
 
 curl -X POST http://127.0.0.1:9100/print \
   -H "Content-Type: application/json" \
   -H "X-Storely-Token: $TOKEN" \
   -d '{
+    "printer": "system:EPSON_TM_T20",
     "document": "ticket",
+    "width": 58,
     "payload": {
       "business": { "name": "Aurora" },
       "items": [{ "name": "Cafe", "quantity": 1, "total": "5.000 COP" }],
@@ -87,12 +120,43 @@ curl -X POST http://127.0.0.1:9100/print \
   }'
 ```
 
-- `GET /health` → estado, versión y número de impresoras configuradas.
-- `GET /printers` → impresoras configuradas y colas detectadas en el sistema.
-- `POST /print` → `{ printer?, document, payload }`; si no se indica
-  `printer`, usa la primera configurada para ese documento.
+- `GET /health` → estado, versión, plataforma y estadísticas del día.
+- `GET /printers` → impresoras configuradas y colas detectadas.
+- `GET /jobs` → historial de trabajos y contadores.
+- `GET /update` → versión actual y disponible (`?force=1` salta la caché).
+- `POST /update` → descarga, verifica sha256 y reinicia.
+- `POST /print` → `{ printer?, document, width?, payload }`; sin `printer` usa
+  la primera configurada para ese documento.
 
-Documentos: `ticket` (58/80 mm), `command` (comanda de cocina) y `label`.
+Documentos: `ticket`, `command` y `label`. El historial vive en
+`print-jobs.json`, junto a la configuración.
+
+## Actualizaciones
+
+`update_url` apunta a un manifiesto público:
+
+```json
+{
+  "version": "0.3.0",
+  "notes": "Mejoras de impresión",
+  "platforms": {
+    "darwin-arm64": {
+      "url": "https://ejemplo.test/storely-agent-macos-arm64",
+      "sha256": "..."
+    },
+    "win32-x64": {
+      "url": "https://ejemplo.test/storely-agent-windows-x64.exe",
+      "sha256": "..."
+    }
+  }
+}
+```
+
+El agente solo se reemplaza a sí mismo si es un binario compilado cuyo
+ejecutable contiene `storely-agent`; en desarrollo (`bun start`) no toca nada.
+Windows usa un script que espera a que el proceso salga y arranca el nuevo.
+Con `auto_update: true` aplica la versión nueva al arrancar. Sin `update_url`,
+el panel muestra que no hay canal de actualizaciones configurado.
 
 ## Seguridad
 
@@ -102,9 +166,8 @@ Documentos: `ticket` (58/80 mm), `command` (comanda de cocina) y `label`.
   `127.0.0.1`, más los que se agreguen en la configuración.
 - Los textos se transliteran a ASCII para que cualquier térmica los imprima.
 
-## Pendiente (siguiente rebanada)
+## Pendiente
 
-- Emparejamiento con código de 6 dígitos y HMAC por tenant + sucursal.
+- Emparejamiento con código de 6 dígitos en vez de pegar el token.
 - Cola persistente con reintentos si la impresora está apagada o sin red.
-- USB en Windows vía spooler.
-- Enrutamiento por sucursal y documentos desde el manager.
+- Publicar el manifiesto y los binarios en un host estable.

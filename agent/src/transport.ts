@@ -3,6 +3,7 @@ import { connect, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PrinterConfig } from './config';
+import { printOnWindows } from './winspool';
 
 /**
  * Envío de bytes a la impresora.
@@ -71,7 +72,9 @@ function sendTcp(host: string, port: number, data: Uint8Array): Promise<void> {
 
 async function sendToQueue(queue: string, data: Uint8Array): Promise<void> {
     if (process.platform === 'win32') {
-        throw new Error('La cola de Windows aun no esta soportada; usa una impresora TCP');
+        await printOnWindows(queue, data);
+
+        return;
     }
 
     const path = join(tmpdir(), `storely-print-${process.pid}-${Date.now()}.bin`);
@@ -91,6 +94,14 @@ async function sendToQueue(queue: string, data: Uint8Array): Promise<void> {
     } finally {
         await unlink(path).catch(() => undefined);
     }
+}
+
+/** Imprime en una cola instalada del sistema (USB) por su nombre. */
+export async function sendToSystemPrinter(
+    queue: string,
+    data: Uint8Array,
+): Promise<void> {
+    await sendToQueue(queue, data);
 }
 
 async function runCommand(command: string[]): Promise<string> {

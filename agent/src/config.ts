@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 
 /**
  * Configuración del agente.
@@ -30,6 +31,8 @@ export type AgentConfig = {
     token: string;
     origins: string[];
     printers: PrinterConfig[];
+    update_url: string;
+    auto_update: boolean;
 };
 
 export type LoadedConfig = {
@@ -45,12 +48,45 @@ export const DEFAULT_CONFIG: AgentConfig = {
     token: '',
     origins: DEFAULT_ORIGINS,
     printers: [],
+    update_url: '',
+    auto_update: false,
 };
 
+/**
+ * Configuracion estable por usuario, no por carpeta de trabajo: asi el
+ * arranque automatico del sistema encuentra el mismo token sin variables.
+ */
 export function defaultConfigPath(): string {
-    return resolve(
-        process.env.STORE_AGENT_CONFIG ??
-            resolve(process.cwd(), 'storely-agent.json'),
+    if (process.env.STORE_AGENT_CONFIG) {
+        return resolve(process.env.STORE_AGENT_CONFIG);
+    }
+
+    const home = homedir();
+
+    if (process.platform === 'win32') {
+        return join(
+            process.env.APPDATA ?? join(home, 'AppData', 'Roaming'),
+            'Storely',
+            'agent',
+            'storely-agent.json',
+        );
+    }
+
+    if (process.platform === 'darwin') {
+        return join(
+            home,
+            'Library',
+            'Application Support',
+            'Storely',
+            'agent',
+            'storely-agent.json',
+        );
+    }
+
+    return join(
+        process.env.XDG_CONFIG_HOME ?? join(home, '.config'),
+        'storely-agent',
+        'storely-agent.json',
     );
 }
 
@@ -180,9 +216,16 @@ export async function loadConfig(path = defaultConfigPath()): Promise<LoadedConf
                   ? stored.origins.map(String)
                   : DEFAULT_ORIGINS,
         printers: normalizePrinters(stored?.printers),
+        update_url: String(
+            process.env.STORE_AGENT_UPDATE_URL ?? stored?.update_url ?? '',
+        ),
+        auto_update: Boolean(
+            process.env.STORE_AGENT_AUTO_UPDATE ?? stored?.auto_update ?? false,
+        ),
     };
 
     if (generated || stored === null) {
+        await mkdir(dirname(path), { recursive: true, mode: 0o700 });
         await writeFile(
             path,
             `${JSON.stringify(config, null, 2)}\n`,
