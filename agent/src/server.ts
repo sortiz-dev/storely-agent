@@ -1,11 +1,11 @@
 import type { AgentConfig, PrinterConfig } from './config';
-import { renderDocument, type DocumentKind } from './escpos';
-import { JobLog } from './jobs';
+import { JobLog, type PrintJob } from './jobs';
+import { PrintQueue } from './queue';
 import { corsHeaders, isOriginAllowed, tokenMatches } from './security';
-import { listSystemPrinters, sendBytes } from './transport';
+import { listSystemPrinters } from './transport';
 import { applyUpdate, checkForUpdate } from './update';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 export const MAX_BODY_BYTES = 256 * 1024;
 
 export type AgentOptions = {
@@ -26,7 +26,7 @@ function json(
     });
 }
 
-function isDocument(value: unknown): value is DocumentKind {
+function isDocument(value: unknown): value is PrinterConfig['document'] {
     return value === 'ticket' || value === 'label' || value === 'command';
 }
 
@@ -36,7 +36,7 @@ function isWidth(value: unknown): value is 58 | 80 {
 
 function systemPrinter(
     name: string,
-    document: DocumentKind,
+    document: PrinterConfig['document'],
     width: 58 | 80,
 ): PrinterConfig {
     return {
@@ -93,10 +93,47 @@ async function printersResponse(
     );
 }
 
+/**
+ * Respuesta de un trabajo: 200 si salio, 202 si quedo en cola para
+ * reintentarse y 502 si agoto los intentos.
+ */
+function jobResponse(job: PrintJob, headers: Record<string, string>): Response {
+    if (job.status === 'ok') {
+        return json(
+            {
+                ok: true,
+                job: job.id,
+                printer: job.printer,
+                document: job.document,
+                width: job.width,
+                bytes: job.bytes,
+                attempts: job.attempts,
+            },
+            200,
+            headers,
+        );
+    }
+
+    const body = {
+        ok: false,
+        job: job.id,
+        printer: job.printer,
+        document: job.document,
+        error: job.error ?? 'No se pudo imprimir',
+        detail: job.error ?? 'No se pudo imprimir',
+        attempts: job.attempts,
+        nextAttemptAt: job.nextAttemptAt,
+    };
+
+    return job.status === 'queued'
+        ? json({ ...body, queued: true }, 202, headers)
+        : json({ ...body, queued: false }, 502, headers);
+}
+
 async function printResponse(
     request: Request,
     config: AgentConfig,
-    jobs: JobLog,
+    queue: PrintQueue,
     headers: Record<string, string>,
 ): Promise<Response> {
     const length = Number.parseInt(request.headers.get('content-length') ?? '0', 10);
@@ -178,54 +215,22 @@ async function printResponse(
     const printWidth = isWidth(input.width)
         ? input.width
         : (target.width ?? width);
-    const bytes = renderDocument(document, input.payload, printWidth);
 
-    try {
-        await sendBytes(target, bytes);
-    } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-
-        jobs.record({
-            document,
-            printer: target.id,
-            printerName: target.name,
-            bytes: bytes.length,
-            status: 'error',
-            error: message,
-        });
-
-        return json(
-            {
-                error: 'No se pudo imprimir',
-                detail: message,
-                printer: target.id,
-            },
-            502,
-            headers,
-        );
-    }
-
-    const job = jobs.record({
+    const job = queue.enqueue({
         document,
         printer: target.id,
         printerName: target.name,
-        bytes: bytes.length,
-        status: 'ok',
-        error: null,
+        width: printWidth,
+        payload: input.payload as Record<string, unknown>,
     });
 
-    return json(
-        {
-            ok: true,
-            job: job.id,
-            printer: target.id,
-            document,
-            width: printWidth,
-            bytes: bytes.length,
-        },
-        200,
-        headers,
-    );
+    const done = await queue.attempt(job.id);
+
+    if (done === null) {
+        return json({ error: 'No se pudo encolar el trabajo' }, 500, headers);
+    }
+
+    return jobResponse(done, headers);
 }
 
 /**
@@ -234,8 +239,11 @@ async function printResponse(
  */
 export function startAgent(config: AgentConfig, options: AgentOptions = {}) {
     const jobs = new JobLog(options.jobsPath ?? null);
+    const queue = new PrintQueue(config, jobs);
 
-    return Bun.serve({
+    queue.start();
+
+    const server = Bun.serve({
         hostname: '127.0.0.1',
         port: config.port,
         maxRequestBodySize: MAX_BODY_BYTES,
@@ -254,6 +262,8 @@ export function startAgent(config: AgentConfig, options: AgentOptions = {}) {
             }
 
             if (request.method === 'GET' && url.pathname === '/health') {
+                const stats = jobs.stats();
+
                 return json(
                     {
                         ok: true,
@@ -262,7 +272,11 @@ export function startAgent(config: AgentConfig, options: AgentOptions = {}) {
                         platform: `${process.platform}-${process.arch}`,
                         paired: config.token !== '',
                         printers: config.printers.length,
-                        jobs: jobs.stats(),
+                        jobs: stats,
+                        queue: {
+                            pending: stats.pending,
+                            retrying: stats.retrying,
+                        },
                         update: { configured: (config.update_url ?? '') !== '' },
                     },
                     200,
@@ -286,6 +300,39 @@ export function startAgent(config: AgentConfig, options: AgentOptions = {}) {
                         data: jobs.recent(Number.isFinite(requested) ? requested : 20),
                         stats: jobs.stats(),
                     },
+                    200,
+                    headers,
+                );
+            }
+
+            const retryMatch = url.pathname.match(/^\/jobs\/(\d+)\/retry$/);
+
+            if (request.method === 'POST' && retryMatch !== null) {
+                const id = Number.parseInt(retryMatch[1] ?? '', 10);
+
+                if (!Number.isFinite(id)) {
+                    return json({ error: 'Trabajo invalido' }, 400, headers);
+                }
+
+                const job = jobs.get(id);
+
+                if (job === undefined) {
+                    return json({ error: 'El trabajo no existe' }, 404, headers);
+                }
+
+                if (job.status === 'ok') {
+                    return json(
+                        { error: 'Ese trabajo ya se imprimio' },
+                        409,
+                        headers,
+                    );
+                }
+
+                queue.retry(id);
+                await queue.attempt(id);
+
+                return json(
+                    { data: jobs.publicJob(id), stats: jobs.stats() },
                     200,
                     headers,
                 );
@@ -334,10 +381,12 @@ export function startAgent(config: AgentConfig, options: AgentOptions = {}) {
             }
 
             if (request.method === 'POST' && url.pathname === '/print') {
-                return printResponse(request, config, jobs, headers);
+                return printResponse(request, config, queue, headers);
             }
 
             return json({ error: 'Ruta no encontrada' }, 404, headers);
         },
     });
+
+    return Object.assign(server, { queue });
 }

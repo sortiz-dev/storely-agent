@@ -8,29 +8,40 @@ Diseño y alcance: [`../docs/08-agente-impresion.md`](../docs/08-agente-impresio
 
 ## Instalar en la caja
 
-El agente se compila a un binario con Bun. No hace falta Node ni Bun en la caja.
+La caja no necesita Bun ni Node: el panel entrega el binario ya compilado.
+
+1. En **Storely → Ajustes → Agente e impresoras → Instalar agente** descarga el
+   instalador de tu sistema o copia el comando que muestra la guía.
+2. Ejecuta ese comando en la terminal de la caja. Descarga el binario correcto
+   (arm64/x64), deja el arranque automático y muestra el token.
+3. Pega el token en la pantalla y comprueba la conexión.
+
+El panel sirve los archivos con URLs firmadas de 12 horas; si el servidor
+define `STORE_AGENT_PUBLIC_URL`, usa esa base pública y estable (también para
+el manifiesto de actualizaciones). Para publicar los binarios en el servidor:
+
+```bash
+php artisan agent:publish
+```
+
+Compilar a mano (desarrollo):
 
 ```bash
 cd code/storely-agent/agent
 bun run build          # macOS arm64/x64 y Windows x64 en dist/
-```
-
-macOS (sin sudo, deja un LaunchAgent con `KeepAlive`):
-
-```bash
-bash scripts/install-macos.sh
+bash scripts/install-macos.sh --binary-file dist/storely-agent-macos-arm64 --origin http://mi-negocio.storely.test
 ```
 
 Windows (sin administrador, deja el arranque en la carpeta Inicio):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
+powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -BinaryFile dist\storely-agent-windows-x64.exe -Origin http://mi-negocio.storely.test
 ```
 
-El instalador copia el binario a la carpeta de datos del usuario, genera el
-token y lo imprime. Ese token se pega en **Storely → Ajustes → Agente e
-impresoras**. El agente arranca con la sesión y, si se cae, el sistema lo
-levanta otra vez.
+El instalador copia el binario a la carpeta de datos del usuario, escribe el
+origen del panel (para que el navegador pueda hablar con el agente), genera el
+token y lo imprime. macOS deja un LaunchAgent con `KeepAlive`; Windows un
+lanzador oculto en la carpeta Inicio. Si se cae, macOS lo vuelve a levantar.
 
 Configuración estable (no depende de la carpeta donde se ejecute):
 
@@ -94,6 +105,19 @@ etiqueta; el ancho viaja en cada trabajo.
 Transportes del JSON: `tcp` (RAW 9100), `spool` (CUPS en macOS/Linux,
 winspool RAW en Windows) y `file` (pruebas sin impresora).
 
+## Cola y reintentos
+
+Cada trabajo se guarda con su contenido en `print-jobs.json` antes de
+intentarse, así que no se pierde si la impresora está apagada, sin papel o el
+agente se reinicia. El primer intento es inmediato; si falla, el agente
+reintenta solo con espera creciente (5 s, 30 s, 2 min) hasta 4 intentos. Los
+que agotan los intentos quedan como `error` y el panel los muestra con un
+botón **Reintentar**.
+
+- `pending` en `/health` y `/jobs` cuenta los trabajos esperando.
+- `retrying` cuenta los que ya fallaron al menos una vez y siguen en cola.
+- Los trabajos pendientes sobreviven al reinicio del agente.
+
 ## API
 
 Todas las rutas salvo `/health` piden `X-Storely-Token`.
@@ -122,11 +146,13 @@ curl -X POST http://127.0.0.1:9100/print \
 
 - `GET /health` → estado, versión, plataforma y estadísticas del día.
 - `GET /printers` → impresoras configuradas y colas detectadas.
-- `GET /jobs` → historial de trabajos y contadores.
+- `GET /jobs` → historial de trabajos y contadores (`pending`, `retrying`).
+- `POST /jobs/{id}/retry` → reintenta un trabajo fallido ahora mismo.
 - `GET /update` → versión actual y disponible (`?force=1` salta la caché).
 - `POST /update` → descarga, verifica sha256 y reinicia.
 - `POST /print` → `{ printer?, document, width?, payload }`; sin `printer` usa
-  la primera configurada para ese documento.
+  la primera configurada para ese documento. Responde `200` si imprimió, `202`
+  si quedó en cola para reintentarse y `502` si agotó los intentos.
 
 Documentos: `ticket`, `command` y `label`. El historial vive en
 `print-jobs.json`, junto a la configuración.
@@ -169,5 +195,4 @@ el panel muestra que no hay canal de actualizaciones configurado.
 ## Pendiente
 
 - Emparejamiento con código de 6 dígitos en vez de pegar el token.
-- Cola persistente con reintentos si la impresora está apagada o sin red.
-- Publicar el manifiesto y los binarios en un host estable.
+- Publicar el manifiesto y los binarios en un host estable (`STORE_AGENT_PUBLIC_URL`).
