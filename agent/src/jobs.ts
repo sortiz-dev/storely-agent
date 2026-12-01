@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
+import { normalizeWidth, type PrinterWidth } from './config';
 
 export type JobStatus = 'queued' | 'ok' | 'error';
 
@@ -7,10 +8,12 @@ export type JobPayload = Record<string, unknown>;
 
 export type PrintJob = {
     id: number;
+    /** Clave de idempotencia del panel: evita imprimir dos veces al reintentar. */
+    key: string | null;
     document: string;
     printer: string;
     printerName: string | null;
-    width: 58 | 80;
+    width: PrinterWidth;
     payload: JobPayload | null;
     bytes: number;
     status: JobStatus;
@@ -29,8 +32,10 @@ export type JobDraft = {
     document: string;
     printer: string;
     printerName: string | null;
-    width: 58 | 80;
+    width: PrinterWidth;
     payload: JobPayload;
+    /** Clave de idempotencia: el panel la manda y el agente no repite. */
+    key?: string | null;
 };
 
 export type JobStats = {
@@ -88,9 +93,27 @@ export class JobLog {
     }
 
     enqueue(draft: JobDraft): PrintJob {
+        const key = draft.key ?? null;
+
+        // Si el panel reintenta el mismo trabajo (la respuesta no llegó pero
+        // el papel sí salió), no se imprime dos veces.
+        if (key !== null) {
+            const existing = this.jobs.find(
+                (job) =>
+                    job.key === key &&
+                    (job.status === 'queued' || job.status === 'ok'),
+            );
+
+            if (existing !== undefined) {
+                return existing;
+            }
+        }
+
+        const { key: _draftKey, ...rest } = draft;
         const now = isoNow();
         const job: PrintJob = {
-            ...draft,
+            ...rest,
+            key,
             id: this.nextId++,
             bytes: 0,
             status: 'queued',
@@ -270,13 +293,14 @@ export class JobLog {
 
             jobs.push({
                 id: job.id,
+                key: typeof job.key === 'string' ? job.key : null,
                 document: job.document,
                 printer: String(job.printer ?? ''),
                 printerName:
                     typeof job.printerName === 'string'
                         ? job.printerName
                         : null,
-                width: job.width === 80 ? 80 : 58,
+                width: normalizeWidth(job.width),
                 payload:
                     typeof job.payload === 'object' && job.payload !== null
                         ? (job.payload as JobPayload)

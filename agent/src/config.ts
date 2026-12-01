@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 /**
  * Configuración del agente.
@@ -18,11 +18,23 @@ export type PrinterTransport =
 
 export type PrinterDocument = 'ticket' | 'label' | 'command';
 
+export const PRINTER_WIDTHS = [55, 58, 76, 80, 110] as const;
+
+export type PrinterWidth = (typeof PRINTER_WIDTHS)[number];
+
+export function normalizeWidth(value: unknown): PrinterWidth {
+    const width = Number(value);
+
+    return PRINTER_WIDTHS.includes(width as PrinterWidth)
+        ? (width as PrinterWidth)
+        : 58;
+}
+
 export type PrinterConfig = {
     id: string;
     name: string;
     document: PrinterDocument;
-    width?: 58 | 80;
+    width?: PrinterWidth;
     transport: PrinterTransport;
 };
 
@@ -33,6 +45,8 @@ export type AgentConfig = {
     printers: PrinterConfig[];
     update_url: string;
     auto_update: boolean;
+    /** Ruta a un .pem cuando el manifiesto usa un certificado no publico. */
+    update_ca: string;
 };
 
 export type LoadedConfig = {
@@ -50,6 +64,7 @@ export const DEFAULT_CONFIG: AgentConfig = {
     printers: [],
     update_url: '',
     auto_update: false,
+    update_ca: '',
 };
 
 /**
@@ -131,7 +146,7 @@ function normalizePrinters(value: unknown): PrinterConfig[] {
                     id: String(printer.id ?? `printer-${index + 1}`),
                     name: String(printer.name ?? `Impresora ${index + 1}`),
                     document,
-                    width: printer.width === 80 ? 80 : 58,
+                    width: normalizeWidth(printer.width),
                     transport: {
                         type: 'tcp',
                         host: transport.host,
@@ -147,7 +162,7 @@ function normalizePrinters(value: unknown): PrinterConfig[] {
                     id: String(printer.id ?? `printer-${index + 1}`),
                     name: String(printer.name ?? `Archivo ${index + 1}`),
                     document,
-                    width: printer.width === 80 ? 80 : 58,
+                    width: normalizeWidth(printer.width),
                     transport: { type: 'file', path: transport.path },
                 },
             ];
@@ -162,7 +177,7 @@ function normalizePrinters(value: unknown): PrinterConfig[] {
                     id: String(printer.id ?? `printer-${index + 1}`),
                     name: String(printer.name ?? transport.queue),
                     document,
-                    width: printer.width === 80 ? 80 : 58,
+                    width: normalizeWidth(printer.width),
                     transport: { type: 'spool', queue: transport.queue },
                 },
             ];
@@ -222,6 +237,9 @@ export async function loadConfig(path = defaultConfigPath()): Promise<LoadedConf
         auto_update: Boolean(
             process.env.STORE_AGENT_AUTO_UPDATE ?? stored?.auto_update ?? false,
         ),
+        update_ca: String(
+            process.env.STORE_AGENT_UPDATE_CA ?? stored?.update_ca ?? '',
+        ),
     };
 
     if (generated || stored === null) {
@@ -234,4 +252,100 @@ export async function loadConfig(path = defaultConfigPath()): Promise<LoadedConf
     }
 
     return { config, path, generated };
+}
+
+/**
+ * Manifiesto valido: URL http(s) o cadena vacia para apagarlo. `null` cuando
+ * el valor recibido no sirve (por ejemplo `file:///etc/passwd`).
+ */
+export function parseUpdateUrl(value: unknown): string | null {
+    if (typeof value !== 'string') {
+        return null;
+    }
+
+    const raw = value.trim();
+
+    if (raw === '') {
+        return '';
+    }
+
+    try {
+        const url = new URL(raw);
+
+        return url.protocol === 'http:' || url.protocol === 'https:'
+            ? url.toString()
+            : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Ruta de un certificado CA propio (PEM) para verificar el manifiesto.
+ *
+ * Bun no lee el llavero del sistema: con Valet o un staging con certificado
+ * propio hay que darle la CA. Cadena vacia vuelve al repertorio del sistema;
+ * `null` si el valor recibido no es una ruta absoluta.
+ */
+export function parseCaPath(value: unknown): string | null {
+    if (typeof value !== 'string') {
+        return null;
+    }
+
+    const raw = value.trim();
+
+    if (raw === '') {
+        return '';
+    }
+
+    return isAbsolute(raw) ? raw : null;
+}
+
+export type ConfigPatch = {
+    update_url?: string;
+    auto_update?: boolean;
+    update_ca?: string;
+    origin?: string;
+};
+
+/**
+ * Guarda cambios sin perder el token, las impresoras ni los origenes.
+ *
+ * Es lo que usan el instalador y la app local: volver a instalar o activar las
+ * actualizaciones no debe generar un token nuevo ni romper el emparejamiento.
+ */
+export async function updateStoredConfig(
+    path: string,
+    base: AgentConfig,
+    patch: ConfigPatch,
+): Promise<AgentConfig> {
+    const next: AgentConfig = { ...base, origins: [...base.origins] };
+
+    if (patch.update_url !== undefined) {
+        next.update_url = patch.update_url;
+        // Un manifiesto nuevo activa la actualizacion automatica salvo que se
+        // pida lo contrario; es lo que espera quien reinstala una caja.
+        next.auto_update = patch.update_url !== '';
+    }
+
+    if (patch.auto_update !== undefined) {
+        next.auto_update = patch.auto_update;
+    }
+
+    if (patch.update_ca !== undefined) {
+        next.update_ca = patch.update_ca;
+    }
+
+    if (patch.origin !== undefined) {
+        const origin = patch.origin.trim().replace(/\/+$/, '');
+
+        if (origin !== '' && !next.origins.includes(origin)) {
+            next.origins.push(origin);
+        }
+    }
+
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    await writeFile(path, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+
+    return next;
 }

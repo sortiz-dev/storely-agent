@@ -72,27 +72,21 @@ if [ ! -f "$SOURCE" ]; then
     exit 1
 fi
 
-cp "$SOURCE" "$BIN"
-chmod 755 "$BIN"
+# Reemplazo atomico: sobrescribir un binario en ejecucion invalida su firma
+# ad-hoc y macOS mata la siguiente ejecucion con SIGKILL.
+cp "$SOURCE" "$BIN.new"
+chmod 755 "$BIN.new"
+mv -f "$BIN.new" "$BIN"
 
-# La primera ejecucion genera el token; el origen y la actualizacion quedan
-# guardados para que el navegador de la caja pueda hablar con el agente.
-if [ ! -f "$CONFIG" ]; then
-    ORIGINS_JSON="[]"
+# El origen y el manifiesto se agregan a la configuracion existente: volver a
+# correr el instalador habilita las actualizaciones sin generar un token nuevo
+# ni perder las impresoras.
+if [ -n "$ORIGIN" ]; then
+    "$BIN" --add-origin "$ORIGIN" >/dev/null
+fi
 
-    if [ -n "$ORIGIN" ]; then
-        ORIGINS_JSON="[\"$ORIGIN\"]"
-    fi
-
-    AUTO_UPDATE="false"
-
-    if [ -n "$UPDATE_URL" ]; then
-        AUTO_UPDATE="true"
-    fi
-
-    printf '{\n  "origins": %s,\n  "update_url": "%s",\n  "auto_update": %s\n}\n' \
-        "$ORIGINS_JSON" "$UPDATE_URL" "$AUTO_UPDATE" > "$CONFIG"
-    chmod 600 "$CONFIG"
+if [ -n "$UPDATE_URL" ]; then
+    "$BIN" --set-update-url "$UPDATE_URL" >/dev/null
 fi
 
 INIT_OUTPUT="$("$BIN" --init)"
@@ -124,10 +118,32 @@ cat > "$PLIST" <<PLIST
 PLIST
 
 launchctl bootout "gui/$UID/$LABEL" >/dev/null 2>&1 || true
-launchctl bootstrap "gui/$UID" "$PLIST"
+
+# bootout no es instantaneo: si bootstrap llega demasiado pronto responde
+# EIO y la caja se queda sin agente. Se reintenta antes de rendirse.
+LOADED=0
+
+for attempt in 1 2 3 4 5 6; do
+    if launchctl bootstrap "gui/$UID" "$PLIST" >/dev/null 2>&1; then
+        LOADED=1
+
+        break
+    fi
+
+    sleep 1
+done
+
+if [ "$LOADED" -ne 1 ]; then
+    echo "No se pudo registrar el agente." >&2
+    echo "Ejecuta: launchctl bootstrap gui/$UID \"$PLIST\"" >&2
+    exit 1
+fi
+
 launchctl enable "gui/$UID/$LABEL" >/dev/null 2>&1 || true
+launchctl kickstart -k "gui/$UID/$LABEL" >/dev/null 2>&1 || true
 
 echo "Agente instalado en: $BIN"
 echo "Arranque automatico: $PLIST"
 echo "Token: $TOKEN"
 echo "Pega ese token en Storely > Ajustes > Agente e impresoras."
+echo "App local: http://127.0.0.1:9100/"

@@ -46,15 +46,64 @@ export function isNewer(candidate: string, current: string): boolean {
     return false;
 }
 
+type TlsOptions = { ca: string };
+
+async function tlsOptions(config: AgentConfig): Promise<TlsOptions | undefined> {
+    const path = (config.update_ca ?? '').trim();
+
+    if (path === '') {
+        return undefined;
+    }
+
+    try {
+        return { ca: await Bun.file(path).text() };
+    } catch {
+        throw new Error(`No se pudo leer el certificado CA en ${path}`);
+    }
+}
+
+/**
+ * Bun no usa el llavero del sistema: con un certificado propio (Valet en
+ * local, staging) el fetch falla con "unable to verify the first certificate".
+ * Conviene decirlo con palabras que se entiendan desde la app local.
+ */
+function describeFetchError(error: unknown): string {
+    const message = error instanceof Error ? error.message : String(error);
+
+    return /certificate|cert_|self.signed|unable to verify/i.test(message)
+        ? 'No se pudo verificar el certificado del manifiesto. Si el servidor usa un certificado propio (Valet en local, por ejemplo), indica su archivo .pem en "Certificado CA".'
+        : message;
+}
+
+async function request(
+    url: string,
+    config: AgentConfig,
+    timeout: number,
+    accept: string,
+): Promise<Response> {
+    const tls = await tlsOptions(config);
+    const init: RequestInit & { tls?: TlsOptions } = {
+        signal: AbortSignal.timeout(timeout),
+        headers: { Accept: accept },
+    };
+
+    if (tls !== undefined) {
+        init.tls = tls;
+    }
+
+    try {
+        return await fetch(url, init);
+    } catch (error) {
+        throw new Error(describeFetchError(error));
+    }
+}
+
 async function fetchManifest(config: AgentConfig): Promise<UpdateManifest | null> {
     if ((config.update_url ?? '') === '') {
         return null;
     }
 
-    const response = await fetch(config.update_url, {
-        signal: AbortSignal.timeout(8000),
-        headers: { Accept: 'application/json' },
-    });
+    const response = await request(config.update_url, config, 8000, 'application/json');
 
     if (!response.ok) {
         throw new Error(`El manifiesto de actualizacion respondio ${response.status}`);
@@ -112,8 +161,9 @@ function platformKey(): string {
 async function downloadAndVerify(
     url: string,
     sha256: string,
+    config: AgentConfig,
 ): Promise<Uint8Array> {
-    const response = await fetch(url, { signal: AbortSignal.timeout(60000) });
+    const response = await request(url, config, 60000, '*/*');
 
     if (!response.ok) {
         throw new Error(`La descarga de la actualizacion respondio ${response.status}`);
@@ -163,7 +213,7 @@ export async function applyUpdate(
         throw new Error(`No hay actualizacion publicada para ${platformKey()}`);
     }
 
-    const bytes = await downloadAndVerify(asset.url, asset.sha256);
+    const bytes = await downloadAndVerify(asset.url, asset.sha256, config);
     const next = `${executable}.next`;
 
     await writeFile(next, bytes);

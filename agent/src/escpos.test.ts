@@ -75,6 +75,26 @@ describe('renderTicket', () => {
         expect(output).toContain('Puntos');
     });
 
+    it('imprime cada nota en su propia linea', () => {
+        const output = text(
+            renderTicket({
+                ...payload,
+                notes: 'Tickets: 4\nAnuladas: 0\nDevuelto: 0 COP',
+            }),
+        );
+
+        expect(output).toContain(
+            'Tickets: 4\nAnuladas: 0\nDevuelto: 0 COP\n',
+        );
+    });
+
+    it('no recorta el total cuando no cabe a doble ancho', () => {
+        const total = '1.234.567.890,00 COP';
+        const output = text(renderTicket({ ...payload, total }));
+
+        expect(output).toContain(total);
+    });
+
     it('abre la gaveta y corta el papel', () => {
         const output = text(renderTicket(payload));
 
@@ -124,5 +144,25 @@ describe('renderCommand', () => {
         expect(output).toContain('2x Hamburguesa');
         expect(output).toContain('Sin cebolla');
         expect(output).toContain('Cumpleanos');
+    });
+
+    it('imprime la cabecera del negocio despues de un margen', () => {
+        const output = text(
+            renderCommand({
+                business: {
+                    name: 'Aurora Games',
+                    address: 'Sede Centro',
+                },
+                tab: 'Mesa 1',
+                items: [{ name: 'Brownie', quantity: 1 }],
+            }),
+        );
+
+        const header = output.indexOf('Aurora Games');
+
+        expect(header).toBeGreaterThan(0);
+        expect(output).toContain('Sede Centro');
+        // ESC d 2: el margen que evita que la cuchilla corte el encabezado.
+        expect(output.slice(0, header)).toContain('\u001bd\u0002');
     });
 });

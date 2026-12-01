@@ -3,7 +3,7 @@ import { connect, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PrinterConfig } from './config';
-import { printOnWindows } from './winspool';
+import { printOnWindows, warmUpWindowsPrinter } from './winspool';
 
 /**
  * Envío de bytes a la impresora.
@@ -33,6 +33,26 @@ export async function sendBytes(
     await sendToQueue(transport.queue, data);
 }
 
+/** Prepara la impresión en Windows antes del primer ticket (PowerShell una vez). */
+export async function warmUpWindowsPrinterIfNeeded(): Promise<void> {
+    if (process.platform !== 'win32') {
+        return;
+    }
+
+    await warmUpWindowsPrinter();
+}
+
+const TCP_TIMEOUT_MS = 15_000;
+const CHUNK_BYTES = 1024;
+
+/**
+ * Envía el stream por bloques y espera a que el sistema confirme el flush.
+ *
+ * Antes se escribía todo de golpe y se cerraba el socket en el callback de
+ * `write`: en una térmica de red con el buffer lleno, el final del ticket (el
+ * corte y las notas) se perdía en silencio aunque el trabajo se marcara como
+ * impreso.
+ */
 function sendTcp(host: string, port: number, data: Uint8Array): Promise<void> {
     return new Promise((resolve, reject) => {
         const socket: Socket = connect({ host, port });
@@ -53,20 +73,66 @@ function sendTcp(host: string, port: number, data: Uint8Array): Promise<void> {
             }
         };
 
-        socket.setTimeout(5000, () => finish(new Error('La impresora no respondio a tiempo')));
+        socket.setTimeout(TCP_TIMEOUT_MS, () =>
+            finish(new Error('La impresora no respondio a tiempo')),
+        );
+        socket.setNoDelay(true);
         socket.once('error', (error) => finish(error));
         socket.once('connect', () => {
-            socket.write(data, (error) => {
-                if (error) {
-                    finish(error);
-
-                    return;
+            void (async () => {
+                try {
+                    await writeAll(socket, data);
+                    await flushAndClose(socket);
+                    finish();
+                } catch (error) {
+                    finish(error instanceof Error ? error : new Error(String(error)));
                 }
-
-                socket.end();
-                finish();
-            });
+            })();
         });
+    });
+}
+
+async function writeAll(socket: Socket, data: Uint8Array): Promise<void> {
+    for (let offset = 0; offset < data.length; offset += CHUNK_BYTES) {
+        const chunk = data.subarray(offset, offset + CHUNK_BYTES);
+
+        if (!socket.write(chunk)) {
+            await drained(socket);
+        }
+    }
+}
+
+function drained(socket: Socket): Promise<void> {
+    return new Promise((resolve, reject) => {
+        const cleanup = () => {
+            socket.off('drain', onDrain);
+            socket.off('error', onError);
+        };
+
+        const onDrain = () => {
+            cleanup();
+            resolve();
+        };
+
+        const onError = (error: Error) => {
+            cleanup();
+            reject(error);
+        };
+
+        socket.once('drain', onDrain);
+        socket.once('error', onError);
+    });
+}
+
+/**
+ * `finish` se dispara cuando el sistema ya entregó todos los bytes: la térmica
+ * puede seguir consumiéndolos, pero el agente no los pierde al cerar el socket.
+ */
+function flushAndClose(socket: Socket): Promise<void> {
+    return new Promise((resolve) => {
+        socket.once('finish', () => resolve());
+        socket.once('close', () => resolve());
+        socket.end();
     });
 }
 

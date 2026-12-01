@@ -1,3 +1,5 @@
+import type { PrinterWidth } from './config';
+
 /**
  * Render de tickets en ESC/POS.
  *
@@ -49,6 +51,10 @@ export type LabelPayload = {
 };
 
 export type CommandPayload = {
+    // Cabecera del negocio: sin esto la comanda salía solo con la mesa y el
+    // mesero, y en cocina no se sabía de qué sucursal venía el papel.
+    business?: TicketPayload['business'];
+    station?: string | null;
     tab?: string | null;
     table?: string | null;
     openedBy?: string | null;
@@ -89,8 +95,17 @@ export function toPrinterText(input: string): string {
         .trimEnd();
 }
 
-export function columnsFor(width: 58 | 80): number {
-    return width === 80 ? 48 : 32;
+export function columnsFor(width: PrinterWidth): number {
+    switch (width) {
+        case 110:
+            return 64;
+        case 80:
+            return 48;
+        case 76:
+            return 42;
+        default:
+            return 32;
+    }
 }
 
 export function wrapText(text: string, cols: number): string[] {
@@ -193,8 +208,13 @@ class EscPos {
     }
 
     paragraphs(text: string, prefix = ''): this {
-        for (const line of wrapText(text, this.cols - prefix.length)) {
-            this.text(`${prefix}${line}`);
+        // Cada salto de línea es una entrada de la lista: el resumen manda
+        // "tickets / anuladas / devuelto / top" en líneas separadas y antes
+        // se unían en un párrafo corrido.
+        for (const block of text.split(/\r?\n/)) {
+            for (const line of wrapText(block, this.cols - prefix.length)) {
+                this.text(`${prefix}${line}`);
+            }
         }
 
         return this;
@@ -249,11 +269,14 @@ function renderItems(printer: EscPos, items: TicketItem[], cols: number): void {
     }
 }
 
-export function renderTicket(payload: TicketPayload, width: 58 | 80 = 58): Uint8Array {
+export function renderTicket(payload: TicketPayload, width: PrinterWidth = 58): Uint8Array {
     const cols = columnsFor(width);
     const printer = new EscPos(cols);
     const items = payload.items ?? [];
 
+    // Margen superior: si el ticket anterior se cortó justo aquí, el encabezado
+    // de este quedaba debajo de la cuchilla y salía incompleto.
+    printer.feed(2);
     renderHeader(printer, payload.business);
     printer.rule();
 
@@ -294,9 +317,20 @@ export function renderTicket(payload: TicketPayload, width: 58 | 80 = 58): Uint8
     }
 
     if (payload.total) {
-        printer.bold().double();
-        printer.line('TOTAL', payload.total);
-        printer.double(false).bold(false);
+        // El total va en negrita a tamaño normal, en una sola línea. A doble
+        // ancho se partía en térmicas de 58 mm y se veía colapsado.
+        const amount = toPrinterText(payload.total);
+
+        printer.bold();
+
+        if (amount.length + 6 <= cols) {
+            printer.line('TOTAL', amount);
+        } else {
+            printer.text('TOTAL');
+            printer.paragraphs(amount);
+        }
+
+        printer.bold(false);
     }
 
     if (payload.cashReceived) {
@@ -333,10 +367,12 @@ export function renderTicket(payload: TicketPayload, width: 58 | 80 = 58): Uint8
     return printer.cut().toBytes();
 }
 
-export function renderLabel(payload: LabelPayload, width: 58 | 80 = 58): Uint8Array {
+export function renderLabel(payload: LabelPayload, width: PrinterWidth = 58): Uint8Array {
     const printer = new EscPos(columnsFor(width));
 
-    printer.center();
+    // Misma razón que en el ticket: el corte anterior deja el borde del papel
+    // justo en la cuchilla y la primera línea sale a medias.
+    printer.feed(1).center();
 
     for (const line of wrapText(payload.name, columnsFor(width))) {
         printer.bold().text(line);
@@ -361,14 +397,20 @@ export function renderLabel(payload: LabelPayload, width: 58 | 80 = 58): Uint8Ar
     return printer.cut().toBytes();
 }
 
-export function renderCommand(payload: CommandPayload, width: 58 | 80 = 80): Uint8Array {
-    const printer = new EscPos(columnsFor(width));
+export function renderCommand(payload: CommandPayload, width: PrinterWidth = 80): Uint8Array {
+    const cols = columnsFor(width);
+    const printer = new EscPos(cols);
 
-    printer.center().bold().double().text('COMANDA').double(false).bold(false);
+    // Sin este margen la comanda se imprimía pegada al corte anterior y la
+    // cabecera (negocio y sucursal) salía cortada o directamente en blanco.
+    printer.feed(2);
+    renderHeader(printer, payload.business);
 
-    for (const line of [payload.tab, payload.table, payload.openedBy]) {
+    printer.center().bold().text('COMANDA').bold(false);
+
+    for (const line of [payload.station, payload.tab, payload.table, payload.openedBy]) {
         if (line) {
-            printer.text(toPrinterText(line));
+            printer.paragraphs(line);
         }
     }
 
@@ -381,7 +423,7 @@ export function renderCommand(payload: CommandPayload, width: 58 | 80 = 80): Uin
     for (const item of payload.items ?? []) {
         printer.bold();
 
-        for (const line of wrapText(`${item.quantity}x ${item.name}`, columnsFor(width))) {
+        for (const line of wrapText(`${item.quantity}x ${item.name}`, cols)) {
             printer.text(line);
         }
 
@@ -406,7 +448,7 @@ export function renderCommand(payload: CommandPayload, width: 58 | 80 = 80): Uin
 export function renderDocument(
     document: DocumentKind,
     payload: unknown,
-    width: 58 | 80 = 58,
+    width: PrinterWidth = 58,
 ): Uint8Array {
     if (document === 'ticket') {
         return renderTicket(payload as TicketPayload, width);

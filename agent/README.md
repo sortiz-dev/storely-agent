@@ -24,6 +24,20 @@ el manifiesto de actualizaciones). Para publicar los binarios en el servidor:
 php artisan agent:publish
 ```
 
+## App local
+
+El agente sirve una app en `http://127.0.0.1:9100/` (también en `/ui`) para
+lo de todos los días, sin entrar al panel de Storely: token listo para copiar,
+URL del manifiesto, actualización automática y cola de impresión. Se abre con
+`storely-agent --open` o con el botón **Abrir app del agente** de Ajustes →
+Agente e impresoras.
+
+La app guarda el manifiesto en el JSON de la caja mediante
+`POST /config` (token obligatorio) y mantiene el resto de la configuración.
+El instalador usa el mismo camino (`--set-update-url`, `--add-origin`):
+reinstalar una caja ya configurada activa las actualizaciones sin generar un
+token nuevo ni perder las impresoras.
+
 Compilar a mano (desarrollo):
 
 ```bash
@@ -116,7 +130,35 @@ botón **Reintentar**.
 
 - `pending` en `/health` y `/jobs` cuenta los trabajos esperando.
 - `retrying` cuenta los que ya fallaron al menos una vez y siguen en cola.
+- `queue.active` cuenta los que se están imprimiendo ahora mismo.
 - Los trabajos pendientes sobreviven al reinicio del agente.
+
+## Por qué el agente es confiable
+
+Cuatro comandas seguidas desde cocina dejaban tickets sin cabecera y el panel
+tardaba en responder. Las causas y lo que hace el agente ahora:
+
+- **Un turno por impresora.** Los trabajos de la misma cola se imprimen de uno
+  en uno y en orden (con 120 ms de pausa después del corte). Antes dos envíos
+  simultáneos mezclaban sus bytes en la misma térmica: el `ESC @` y la cabecera
+  de uno terminaban dentro del otro ticket, o directamente se perdían.
+- **Flush real en TCP.** El stream va por bloques y el socket espera `finish`
+  antes de cerrarse; antes se cerraba en el callback de `write` y con el buffer
+  de la térmica lleno se perdía el final del ticket.
+- **PowerShell una sola vez en Windows.** Un proceso por instalación compila el
+  C# de winspool una vez y recibe cada trabajo por stdin. Antes cada ticket
+  arrancaba PowerShell y recompilaba el C#, entre uno y tres segundos cada uno.
+- **Respuesta corta.** `/print` espera 1,5 s; si el trabajo todavía no salió
+  responde `202` con el id del trabajo y el panel lo sigue en la cola. Antes el
+  navegador esperaba hasta seis segundos y cortaba a los cinco, marcando como
+  fallido un ticket que ya estaba saliendo.
+- **Clave de idempotencia.** El panel manda `key` en cada `/print` y reintenta
+  con la misma clave si no hubo respuesta: el agente devuelve el trabajo
+  original y no manda bytes otra vez a la térmica.
+
+El lenguaje no era el problema: Bun compila un binario único sin instalar Node
+en la caja y las pruebas de la cola corren con `bun test`. Lo que fallaba era
+la concurrencia y los tiempos, no el runtime.
 
 ## API
 

@@ -47,22 +47,15 @@ try {
     }
 }
 
-# La primera ejecucion genera el token; el origen y la actualizacion quedan
-# guardados para que el navegador de la caja pueda hablar con el agente.
-if (-not (Test-Path $Config)) {
-    $Settings = @{}
+# El origen y el manifiesto se agregan a la configuracion existente: volver a
+# correr el instalador habilita las actualizaciones sin generar un token nuevo
+# ni perder las impresoras.
+if ($Origin -ne '') {
+    & $Bin --add-origin $Origin | Out-Null
+}
 
-    if ($Origin -ne '') {
-        $Settings.origins = @($Origin)
-    }
-
-    if ($UpdateUrl -ne '') {
-        $Settings.update_url = $UpdateUrl
-        $Settings.auto_update = $true
-    }
-
-    $Json = $Settings | ConvertTo-Json -Depth 4
-    [System.IO.File]::WriteAllText($Config, $Json, (New-Object System.Text.UTF8Encoding($false)))
+if ($UpdateUrl -ne '') {
+    & $Bin --set-update-url $UpdateUrl | Out-Null
 }
 
 $InitOutput = & $Bin --init
@@ -84,3 +77,4 @@ Write-Host "Agente instalado en: $Bin"
 Write-Host "Arranque automatico: $Launcher"
 Write-Host "Token: $Token"
 Write-Host 'Pega ese token en Storely > Ajustes > Agente e impresoras.'
+Write-Host 'App local: http://127.0.0.1:9100/'

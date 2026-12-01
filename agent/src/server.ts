@@ -1,15 +1,40 @@
-import type { AgentConfig, PrinterConfig } from './config';
+import {
+    PRINTER_WIDTHS,
+    parseCaPath,
+    parseUpdateUrl,
+    updateStoredConfig,
+    type AgentConfig,
+    type PrinterConfig,
+    type PrinterWidth,
+} from './config';
 import { JobLog, type PrintJob } from './jobs';
 import { PrintQueue } from './queue';
 import { corsHeaders, isOriginAllowed, tokenMatches } from './security';
-import { listSystemPrinters } from './transport';
+import { listSystemPrinters, warmUpWindowsPrinterIfNeeded } from './transport';
+import { renderPanel } from './ui';
 import { applyUpdate, checkForUpdate } from './update';
 
-export const VERSION = '0.3.0';
+export const VERSION = '0.3.5';
 export const MAX_BODY_BYTES = 256 * 1024;
+
+/**
+ * Cuánto espera `/print` antes de responder 202: con un ticket normal alcanza
+ * de sobra, y con cuatro comandas seguidas el navegador no se queda colgado.
+ */
+const WAIT_FOR_PRINT_MS = 1500;
+
+function delay(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+        const timer = setTimeout(resolve, ms);
+
+        timer.unref?.();
+    });
+}
 
 export type AgentOptions = {
     jobsPath?: string | null;
+    /** Ruta del JSON para que la app local pueda guardar el manifiesto. */
+    configPath?: string | null;
 };
 
 function json(
@@ -26,18 +51,37 @@ function json(
     });
 }
 
+/**
+ * Pagina local con el token y las actualizaciones. Se bloquea el encuadre y
+ * cualquier recurso externo: solo la abre el navegador de esta caja.
+ */
+function html(body: string): Response {
+    return new Response(body, {
+        status: 200,
+        headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'X-Frame-Options': 'DENY',
+            'X-Content-Type-Options': 'nosniff',
+            'Referrer-Policy': 'no-referrer',
+            'Content-Security-Policy':
+                "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'",
+        },
+    });
+}
+
 function isDocument(value: unknown): value is PrinterConfig['document'] {
     return value === 'ticket' || value === 'label' || value === 'command';
 }
 
-function isWidth(value: unknown): value is 58 | 80 {
-    return value === 58 || value === 80;
+function isWidth(value: unknown): value is PrinterWidth {
+    return PRINTER_WIDTHS.includes(value as PrinterWidth);
 }
 
 function systemPrinter(
     name: string,
     document: PrinterConfig['document'],
-    width: 58 | 80,
+    width: PrinterWidth,
 ): PrinterConfig {
     return {
         id: `system:${name}`,
@@ -134,6 +178,7 @@ async function printResponse(
     request: Request,
     config: AgentConfig,
     queue: PrintQueue,
+    jobs: JobLog,
     headers: Record<string, string>,
 ): Promise<Response> {
     const length = Number.parseInt(request.headers.get('content-length') ?? '0', 10);
@@ -153,6 +198,9 @@ async function printResponse(
         document?: unknown;
         width?: unknown;
         payload?: unknown;
+        // Clave de idempotencia: el mismo trabajo reintentado no se imprime
+        // dos veces.
+        key?: unknown;
     };
 
     const requestedId = typeof input.printer === 'string' ? input.printer : null;
@@ -222,12 +270,38 @@ async function printResponse(
         printerName: target.name,
         width: printWidth,
         payload: input.payload as Record<string, unknown>,
+        key:
+            typeof input.key === 'string' && input.key.trim() !== ''
+                ? input.key.trim()
+                : null,
     });
 
-    const done = await queue.attempt(job.id);
+    // Se espera un momento corto por el resultado: los tickets normales
+    // responden al instante, y cuatro comandas seguidas no dejan al navegador
+    // esperando seis segundos detrás de la cola.
+    const done = await Promise.race([
+        queue.attempt(job.id),
+        delay(WAIT_FOR_PRINT_MS).then(() => null),
+    ]);
 
     if (done === null) {
-        return json({ error: 'No se pudo encolar el trabajo' }, 500, headers);
+        const current = jobs.publicJob(job.id);
+
+        return json(
+            {
+                ok: false,
+                queued: true,
+                job: job.id,
+                printer: job.printer,
+                document: job.document,
+                error: 'El trabajo quedo en la cola del agente',
+                detail: 'El trabajo quedo en la cola del agente',
+                attempts: current?.attempts ?? 0,
+                nextAttemptAt: current?.nextAttemptAt ?? null,
+            },
+            202,
+            headers,
+        );
     }
 
     return jobResponse(done, headers);
@@ -239,7 +313,12 @@ async function printResponse(
  */
 export function startAgent(config: AgentConfig, options: AgentOptions = {}) {
     const jobs = new JobLog(options.jobsPath ?? null);
+    const configPath = options.configPath ?? null;
     const queue = new PrintQueue(config, jobs);
+
+    // En Windows se deja PowerShell listo (compila el C# una vez) antes del
+    // primer ticket: así la primera comanda no espera dos segundos.
+    void warmUpWindowsPrinterIfNeeded().catch(() => undefined);
 
     queue.start();
 
@@ -261,6 +340,25 @@ export function startAgent(config: AgentConfig, options: AgentOptions = {}) {
                 return new Response(null, { status: 204, headers });
             }
 
+            // App local: se sirve sin token porque es una pagina del propio
+            // agente en loopback; el token viaja dentro para poder copiarlo.
+            if (
+                request.method === 'GET' &&
+                (url.pathname === '/' || url.pathname === '/ui')
+            ) {
+                return html(
+                    renderPanel({
+                        version: VERSION,
+                        platform: `${process.platform}-${process.arch}`,
+                        token: config.token,
+                        configPath: configPath ?? '',
+                        updateUrl: config.update_url,
+                        autoUpdate: config.auto_update,
+                        updateCa: config.update_ca,
+                    }),
+                );
+            }
+
             if (request.method === 'GET' && url.pathname === '/health') {
                 const stats = jobs.stats();
 
@@ -273,11 +371,15 @@ export function startAgent(config: AgentConfig, options: AgentOptions = {}) {
                         paired: config.token !== '',
                         printers: config.printers.length,
                         jobs: stats,
-                        queue: {
+                                queue: {
                             pending: stats.pending,
                             retrying: stats.retrying,
+                            active: queue.active,
                         },
-                        update: { configured: (config.update_url ?? '') !== '' },
+                        update: {
+                            configured: (config.update_url ?? '') !== '',
+                            auto_update: config.auto_update,
+                        },
                     },
                     200,
                     headers,
@@ -299,6 +401,11 @@ export function startAgent(config: AgentConfig, options: AgentOptions = {}) {
                     {
                         data: jobs.recent(Number.isFinite(requested) ? requested : 20),
                         stats: jobs.stats(),
+                        queue: {
+                            pending: jobs.pending(),
+                            retrying: jobs.stats().retrying,
+                            active: queue.active,
+                        },
                     },
                     200,
                     headers,
@@ -380,8 +487,99 @@ export function startAgent(config: AgentConfig, options: AgentOptions = {}) {
                 }
             }
 
+            // La app local guarda el manifiesto aqui: el token ya se valido
+            // arriba, asi que solo se tocan actualizacion y origenes.
+            if (request.method === 'POST' && url.pathname === '/config') {
+                const body: unknown = await request.json().catch(() => null);
+
+                if (typeof body !== 'object' || body === null) {
+                    return json({ error: 'Cuerpo JSON invalido' }, 400, headers);
+                }
+
+                const input = body as {
+                    update_url?: unknown;
+                    auto_update?: unknown;
+                    update_ca?: unknown;
+                };
+
+                const updateUrl =
+                    input.update_url === undefined
+                        ? undefined
+                        : parseUpdateUrl(input.update_url);
+
+                if (updateUrl === null) {
+                    return json(
+                        { error: 'El manifiesto debe ser una URL http(s)' },
+                        422,
+                        headers,
+                    );
+                }
+
+                let updateCa: string | undefined;
+
+                if (input.update_ca !== undefined) {
+                    const parsedCa = parseCaPath(input.update_ca);
+
+                    if (parsedCa === null) {
+                        return json(
+                            {
+                                error: 'El certificado CA debe ser una ruta absoluta a un .pem',
+                            },
+                            422,
+                            headers,
+                        );
+                    }
+
+                    updateCa = parsedCa;
+                }
+
+                if (configPath === null) {
+                    return json(
+                        { error: 'Esta instalacion no tiene archivo de configuracion' },
+                        409,
+                        headers,
+                    );
+                }
+
+                try {
+                    const saved = await updateStoredConfig(configPath, config, {
+                        update_url: updateUrl,
+                        update_ca: updateCa,
+                        auto_update:
+                            typeof input.auto_update === 'boolean'
+                                ? input.auto_update
+                                : undefined,
+                    });
+
+                    // Misma referencia: la cola y /update leen este objeto.
+                    Object.assign(config, saved);
+
+                    return json(
+                        {
+                            update_url: saved.update_url,
+                            auto_update: saved.auto_update,
+                            update_ca: saved.update_ca,
+                        },
+                        200,
+                        headers,
+                    );
+                } catch (error) {
+                    return json(
+                        {
+                            error: 'No se pudo guardar la configuracion',
+                            detail:
+                                error instanceof Error
+                                    ? error.message
+                                    : String(error),
+                        },
+                        500,
+                        headers,
+                    );
+                }
+            }
+
             if (request.method === 'POST' && url.pathname === '/print') {
-                return printResponse(request, config, queue, headers);
+                return printResponse(request, config, queue, jobs, headers);
             }
 
             return json({ error: 'Ruta no encontrada' }, 404, headers);

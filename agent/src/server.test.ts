@@ -8,6 +8,10 @@ import { startAgent } from './server';
 
 const outputPath = join(tmpdir(), `storely-agent-test-${process.pid}.bin`);
 const jobsPath = join(tmpdir(), `storely-agent-jobs-test-${process.pid}.json`);
+const configPath = join(
+    tmpdir(),
+    `storely-agent-config-test-${process.pid}.json`,
+);
 
 const config: AgentConfig = {
     port: 0,
@@ -15,6 +19,7 @@ const config: AgentConfig = {
     origins: [],
     update_url: '',
     auto_update: false,
+    update_ca: '',
     printers: [
         {
             id: 'ticket',
@@ -45,7 +50,7 @@ const headers = {
 };
 
 beforeAll(() => {
-    server = startAgent(config, { jobsPath });
+    server = startAgent(config, { jobsPath, configPath });
     base = `http://127.0.0.1:${server.port}`;
 });
 
@@ -54,6 +59,7 @@ afterAll(async () => {
     server.stop(true);
     await unlink(outputPath).catch(() => undefined);
     await unlink(jobsPath).catch(() => undefined);
+    await unlink(configPath).catch(() => undefined);
 });
 
 describe('print agent', () => {
@@ -73,6 +79,16 @@ describe('print agent', () => {
 
     it('exige token en los endpoints de impresion', async () => {
         const response = await fetch(`${base}/printers`);
+
+        expect(response.status).toBe(401);
+    });
+
+    it('exige token para guardar la configuracion', async () => {
+        const response = await fetch(`${base}/config`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ update_url: 'https://evil.test/x.json' }),
+        });
 
         expect(response.status).toBe(401);
     });
@@ -221,6 +237,57 @@ describe('print agent', () => {
         });
 
         expect(response.status).toBe(409);
+    });
+
+    it('sirve la app local con el token de la caja', async () => {
+        const response = await fetch(`${base}/`);
+        const page = await response.text();
+
+        expect(response.status).toBe(200);
+        expect(response.headers.get('x-frame-options')).toBe('DENY');
+        expect(page).toContain(config.token);
+        expect(page).toContain('Actualizaciones');
+    });
+
+    it('guarda el manifiesto desde la app local sin tocar el token', async () => {
+        const response = await fetch(`${base}/config`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+                update_url: 'https://central.test/agent/releases/manifest.json',
+                auto_update: true,
+            }),
+        });
+        const body = (await response.json()) as {
+            update_url: string;
+            auto_update: boolean;
+        };
+
+        expect(response.status).toBe(200);
+        expect(body.update_url).toBe(
+            'https://central.test/agent/releases/manifest.json',
+        );
+        expect(body.auto_update).toBe(true);
+
+        const saved = JSON.parse(await readFile(configPath, 'utf8')) as {
+            token: string;
+            update_url: string;
+        };
+
+        expect(saved.token).toBe(config.token);
+        expect(saved.update_url).toBe(
+            'https://central.test/agent/releases/manifest.json',
+        );
+    });
+
+    it('rechaza un manifiesto que no es http(s)', async () => {
+        const response = await fetch(`${base}/config`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ update_url: 'file:///etc/passwd' }),
+        });
+
+        expect(response.status).toBe(422);
     });
 
     it('rechaza origenes que no son de Storely', async () => {
