@@ -14,7 +14,7 @@ function isDocumentKind(value: string): value is DocumentKind {
  * cabecera del trabajo siguiente llegan mientras la cuchilla se mueve, la
  * impresora descarta el arranque del stream y el papel sale sin cabecera.
  */
-const SETTLE_MS = 120;
+const SETTLE_MS = 350;
 
 /**
  * Procesa la cola de impresión.
@@ -111,9 +111,10 @@ export class PrintQueue {
             return current;
         }
 
-        // El turno es por impresora: los trabajos de la misma cola se
-        // imprimen en orden y nunca al mismo tiempo.
-        return this.serialize(current.printer, () => this.run(id));
+        // El turno es por impresora física: dos ids distintos (la ruta
+        // configurada y `system:`) pueden apuntar a la misma térmica y, si se
+        // serializara por id, sus bytes se mezclarían.
+        return this.serialize(this.deviceKey(current.printer), () => this.run(id));
     }
 
     private async run(id: number): Promise<PrintJob | null> {
@@ -197,6 +198,26 @@ export class PrintQueue {
     }
 
     /**
+     * Impresora física detrás de un id. La misma térmica puede pedirse por su
+     * nombre configurado o como `system:NOMBRE`; ambas rutas comparten cola.
+     */
+    private deviceKey(printer: string): string {
+        const configured = this.config.printers.find(
+            (item) => item.id === printer,
+        );
+
+        if (configured !== undefined) {
+            return transportKey(configured.transport);
+        }
+
+        if (printer.startsWith('system:')) {
+            return `spool:${printer.slice('system:'.length).trim()}`;
+        }
+
+        return printer;
+    }
+
+    /**
      * Encola una tarea detrás de las anteriores de la misma impresora. La
      * cadena nunca se rompe: un trabajo que falla no cancela a los siguientes.
      */
@@ -218,6 +239,18 @@ export class PrintQueue {
         });
 
         return run;
+    }
+}
+
+/** Identifica el destino físico, no el nombre con el que se pidió. */
+function transportKey(transport: PrinterConfig['transport']): string {
+    switch (transport.type) {
+        case 'tcp':
+            return `tcp:${transport.host}:${transport.port ?? 9100}`;
+        case 'spool':
+            return `spool:${transport.queue}`;
+        case 'file':
+            return `file:${transport.path}`;
     }
 }
 

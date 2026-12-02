@@ -138,10 +138,16 @@ botón **Reintentar**.
 Cuatro comandas seguidas desde cocina dejaban tickets sin cabecera y el panel
 tardaba en responder. Las causas y lo que hace el agente ahora:
 
-- **Un turno por impresora.** Los trabajos de la misma cola se imprimen de uno
-  en uno y en orden (con 120 ms de pausa después del corte). Antes dos envíos
+- **Un turno por impresora física.** Los trabajos de la misma cola se imprimen
+  de uno en uno y en orden (con 350 ms de pausa después del corte), aunque se
+  pidan con ids distintos (`system:` y la ruta configurada). Antes dos envíos
   simultáneos mezclaban sus bytes en la misma térmica: el `ESC @` y la cabecera
   de uno terminaban dentro del otro ticket, o directamente se perdían.
+- **Margen superior en milímetros.** El ticket y la comanda avanzan 20 mm de
+  papel antes de la cabecera. La cuchilla está más abajo que el cabezal y dos
+  líneas no alcanzaban: la cabecera salía cortada desde la dirección o el
+  horario. Si la impresora descarta el arranque del stream, lo que se pierde
+  es margen en blanco y no datos.
 - **Flush real en TCP.** El stream va por bloques y el socket espera `finish`
   antes de cerrarse; antes se cerraba en el callback de `write` y con el buffer
   de la térmica lleno se perdía el final del ticket.

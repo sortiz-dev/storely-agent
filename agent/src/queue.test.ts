@@ -3,7 +3,7 @@ import { unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentConfig } from './config';
-import { renderCommand } from './escpos';
+import { renderDocument } from './escpos';
 import { JobLog } from './jobs';
 import { PrintQueue } from './queue';
 
@@ -64,7 +64,8 @@ afterAll(async () => {
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const command = (name: string) =>
-    renderCommand(
+    renderDocument(
+        'command',
         {
             business: { name: 'Aurora Games', address: 'Sede Centro' },
             tab: 'Mesa 1',

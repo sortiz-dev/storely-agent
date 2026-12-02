@@ -14,7 +14,7 @@ import { listSystemPrinters, warmUpWindowsPrinterIfNeeded } from './transport';
 import { renderPanel } from './ui';
 import { applyUpdate, checkForUpdate } from './update';
 
-export const VERSION = '0.3.5';
+export const VERSION = '0.3.8';
 export const MAX_BODY_BYTES = 256 * 1024;
 
 /**

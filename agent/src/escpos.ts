@@ -41,6 +41,10 @@ export type TicketPayload = {
     points?: number | null;
     footer?: string | null;
     openDrawer?: boolean;
+    /** Líneas en blanco extra antes de la cabecera (config del negocio). */
+    feedBefore?: number | null;
+    /** Líneas en blanco extra después del pie, antes del corte. */
+    feedAfter?: number | null;
 };
 
 export type LabelPayload = {
@@ -64,6 +68,47 @@ export type CommandPayload = {
 };
 
 export type DocumentKind = 'ticket' | 'label' | 'command';
+
+/** Puntos por milímetro de las térmicas de 58/80 mm (203 ppp). */
+const DOTS_PER_MM = 8;
+
+/**
+ * Margen superior antes de la cabecera. La cuchilla de algunas térmicas queda
+ * más abajo que el cabezal; un poco de papel en blanco evita que el nombre del
+ * negocio salga pegado al borde.
+ */
+const TOP_MARGIN_MM = 6;
+
+/**
+ * Relleno sacrificial al inicio del stream.
+ *
+ * Las térmicas USB baratas (Caysn/JP-58H y clones) descartan el primer
+ * paquete de 64 bytes cuando el trabajo llega mientras siguen ocupadas. El
+ * ticket empezaba justo ahí y se perdía la cabecera: nombre, dirección y
+ * ciudad desaparecían y la primera línea impresa era el final del teléfono.
+ * Se anteponen 256 bytes de `ESC @` (reinicios que no imprimen nada): si la
+ * impresora los descarta, no se pierde contenido; si no los descarta, solo
+ * reinician el formato que igual se reinicia al empezar el documento.
+ */
+const PRELUDE_BYTES = 256;
+
+/** En etiquetas de 25 mm un margen de ticket se comería media etiqueta. */
+const LABEL_TOP_MARGIN_MM = 6;
+
+/** Tope de las líneas extra configurables: más que esto es papel tirado. */
+const MAX_EXTRA_FEED = 8;
+
+/**
+ * Líneas extra del negocio. Un valor ausente, raro o fuera de rango se trata
+ * como 0 para que un ticket viejo o un agente desactualizado imprima igual.
+ */
+function extraFeed(value: number | null | undefined): number {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+        return 0;
+    }
+
+    return Math.min(Math.max(Math.trunc(value), 0), MAX_EXTRA_FEED);
+}
 
 const SPECIAL: Record<string, string> = {
     '€': 'EUR',
@@ -185,6 +230,19 @@ class EscPos {
         return this.raw(0x1b, 0x64, Math.min(Math.max(lines, 0), 8));
     }
 
+    /**
+     * Avance de papel exacto en milímetros (ESC J). La altura de línea cambia
+     * entre térmicas, así que el margen no se puede medir en líneas si se
+     * quiere cubrir siempre la distancia hasta la cuchilla.
+     */
+    feedMm(millimeters: number): this {
+        const dots = Math.round(
+            Math.min(Math.max(millimeters, 0), 30) * DOTS_PER_MM,
+        );
+
+        return dots > 0 ? this.raw(0x1b, 0x4a, Math.min(dots, 255)) : this;
+    }
+
     cut(): this {
         return this.raw(0x1d, 0x56, 0x42, 0x00);
     }
@@ -276,7 +334,7 @@ export function renderTicket(payload: TicketPayload, width: PrinterWidth = 58): 
 
     // Margen superior: si el ticket anterior se cortó justo aquí, el encabezado
     // de este quedaba debajo de la cuchilla y salía incompleto.
-    printer.feed(2);
+    printer.feedMm(TOP_MARGIN_MM).feed(extraFeed(payload.feedBefore));
     renderHeader(printer, payload.business);
     printer.rule();
 
@@ -360,6 +418,12 @@ export function renderTicket(payload: TicketPayload, width: PrinterWidth = 58): 
     printer.text('Storely').center(false);
     printer.feed(3);
 
+    const feedAfter = extraFeed(payload.feedAfter);
+
+    if (feedAfter > 0) {
+        printer.feed(feedAfter);
+    }
+
     if (payload.openDrawer) {
         printer.drawer();
     }
@@ -372,7 +436,7 @@ export function renderLabel(payload: LabelPayload, width: PrinterWidth = 58): Ui
 
     // Misma razón que en el ticket: el corte anterior deja el borde del papel
     // justo en la cuchilla y la primera línea sale a medias.
-    printer.feed(1).center();
+    printer.feedMm(LABEL_TOP_MARGIN_MM).center();
 
     for (const line of wrapText(payload.name, columnsFor(width))) {
         printer.bold().text(line);
@@ -403,7 +467,7 @@ export function renderCommand(payload: CommandPayload, width: PrinterWidth = 80)
 
     // Sin este margen la comanda se imprimía pegada al corte anterior y la
     // cabecera (negocio y sucursal) salía cortada o directamente en blanco.
-    printer.feed(2);
+    printer.feedMm(TOP_MARGIN_MM);
     renderHeader(printer, payload.business);
 
     printer.center().bold().text('COMANDA').bold(false);
@@ -445,18 +509,30 @@ export function renderCommand(payload: CommandPayload, width: PrinterWidth = 80)
     return printer.cut().toBytes();
 }
 
+function withPrelude(bytes: Uint8Array): Uint8Array {
+    const output = new Uint8Array(PRELUDE_BYTES + bytes.length);
+
+    for (let offset = 0; offset < PRELUDE_BYTES; offset += 2) {
+        output[offset] = 0x1b;
+        output[offset + 1] = 0x40;
+    }
+
+    output.set(bytes, PRELUDE_BYTES);
+
+    return output;
+}
+
 export function renderDocument(
     document: DocumentKind,
     payload: unknown,
     width: PrinterWidth = 58,
 ): Uint8Array {
-    if (document === 'ticket') {
-        return renderTicket(payload as TicketPayload, width);
-    }
+    const bytes =
+        document === 'ticket'
+            ? renderTicket(payload as TicketPayload, width)
+            : document === 'label'
+              ? renderLabel(payload as LabelPayload, width)
+              : renderCommand(payload as CommandPayload, width);
 
-    if (document === 'label') {
-        return renderLabel(payload as LabelPayload, width);
-    }
-
-    return renderCommand(payload as CommandPayload, width);
+    return withPrelude(bytes);
 }

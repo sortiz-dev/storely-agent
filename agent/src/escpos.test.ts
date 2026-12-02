@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import {
     columnsFor,
     renderCommand,
+    renderDocument,
     renderLabel,
     renderTicket,
     toPrinterText,
@@ -10,6 +11,36 @@ import {
 
 const text = (bytes: Uint8Array): string =>
     Buffer.from(bytes).toString('latin1');
+
+const countOf = (bytes: Uint8Array, needle: number[]): number => {
+    let total = 0;
+
+    outer: for (let i = 0; i <= bytes.length - needle.length; i += 1) {
+        for (let j = 0; j < needle.length; j += 1) {
+            if (bytes[i + j] !== needle[j]) {
+                continue outer;
+            }
+        }
+
+        total += 1;
+    }
+
+    return total;
+};
+
+const indexOf = (bytes: Uint8Array, needle: number[]): number => {
+    outer: for (let i = 0; i <= bytes.length - needle.length; i += 1) {
+        for (let j = 0; j < needle.length; j += 1) {
+            if (bytes[i + j] !== needle[j]) {
+                continue outer;
+            }
+        }
+
+        return i;
+    }
+
+    return -1;
+};
 
 describe('toPrinterText', () => {
     it('quita tildes y simbolos que la termica no imprime', () => {
@@ -127,6 +158,69 @@ describe('renderLabel', () => {
     });
 });
 
+describe('lineas extra configurables', () => {
+    it('agrega las lineas pedidas antes y despues del ticket', () => {
+        const base = renderTicket({
+            business: { name: 'Aurora Games' },
+            total: '1.000 COP',
+        });
+        const spaced = renderTicket({
+            business: { name: 'Aurora Games' },
+            total: '1.000 COP',
+            feedBefore: 2,
+            feedAfter: 3,
+        });
+
+        // ESC d 2 antes de la cabecera y un ESC d 3 extra despues del pie.
+        expect(indexOf(spaced, [0x1b, 0x64, 0x02])).toBeGreaterThan(-1);
+        expect(countOf(spaced, [0x1b, 0x64, 0x03])).toBe(2);
+
+        // Sin config el ticket se comporta igual que siempre: 0 y 3 lineas.
+        expect(indexOf(base, [0x1b, 0x64, 0x00])).toBeGreaterThan(-1);
+        expect(countOf(base, [0x1b, 0x64, 0x03])).toBe(1);
+    });
+
+    it('ignora valores invalidos y los acota al maximo de la impresora', () => {
+        const invalid = renderTicket({
+            business: { name: 'Aurora Games' },
+            total: '1.000 COP',
+            feedBefore: -5,
+            feedAfter: Number.NaN,
+        });
+
+        expect(indexOf(invalid, [0x1b, 0x64, 0x00])).toBeGreaterThan(-1);
+        expect(countOf(invalid, [0x1b, 0x64, 0x03])).toBe(1);
+
+        const capped = renderTicket({
+            business: { name: 'Aurora Games' },
+            total: '1.000 COP',
+            feedBefore: 99,
+        });
+
+        expect(indexOf(capped, [0x1b, 0x64, 0x08])).toBeGreaterThan(-1);
+    });
+});
+
+describe('renderDocument', () => {
+    it('antepone un preludio que la termica puede descartar sin perder datos', () => {
+        const output = renderDocument('ticket', {
+            business: { name: 'Aurora Games' },
+            number: 'V-1',
+            total: '1.000 COP',
+        });
+
+        // 256 bytes de ESC @: dos paquetes USB de 64 bytes con margen.
+        expect(output.length).toBeGreaterThan(256);
+
+        for (let offset = 0; offset < 256; offset += 2) {
+            expect(output[offset]).toBe(0x1b);
+            expect(output[offset + 1]).toBe(0x40);
+        }
+
+        expect(text(output.slice(256))).toContain('Aurora Games');
+    });
+});
+
 describe('renderCommand', () => {
     it('imprime cantidades y notas de cocina', () => {
         const output = text(
@@ -162,7 +256,8 @@ describe('renderCommand', () => {
 
         expect(header).toBeGreaterThan(0);
         expect(output).toContain('Sede Centro');
-        // ESC d 2: el margen que evita que la cuchilla corte el encabezado.
-        expect(output.slice(0, header)).toContain('\u001bd\u0002');
+        // ESC J: margen en puntos (20 mm) para que la cuchilla no corte el
+        // encabezado ni se pierda el arranque del stream.
+        expect(output.slice(0, header)).toContain('\u001bJ');
     });
 });
