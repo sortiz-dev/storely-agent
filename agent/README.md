@@ -39,6 +39,13 @@ manifiesto y solo se actualiza si la publicada es mayor.
 Opciones: `--skip-build` (publica lo que ya esta en `dist/`), `--version=x.y.z`
 (por defecto la de `package.json`), `--panel=` / `--token=` y `--dry-run`.
 
+Al terminar compara el manifiesto publico con los binarios que acaba de
+compilar: si no coinciden (por ejemplo porque un deploy estaba reemplazando el
+contenedor a mitad de la subida) el comando sale con error, y el workflow de
+GitHub marca el run en rojo en vez de dejarlo en verde. `--verify-only` hace
+solo esa comparacion, sin compilar ni subir nada, y sirve para revisar un
+panel despues de un deploy.
+
 El panel recibe cada archivo en fragmentos de 16 MB por
 `POST agent/releases/publish/chunk` con el header `X-Storely-Release`, porque
 Cloudflare corta los bodies de mas de 100 MB y el nginx del contenedor en

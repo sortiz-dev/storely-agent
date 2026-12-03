@@ -4,7 +4,9 @@
  *
  * Compila los binarios, sube los instaladores y los binarios por fragmentos
  * (Cloudflare corta los bodies de mas de 100 MB y el nginx del contenedor en
- * 24 MB) y comprueba que el manifiesto publico quedo con la version nueva.
+ * 24 MB) y comprueba que el manifiesto publico quedo con la version nueva y
+ * con el mismo sha256 de cada binario: si un deploy recreo el contenedor a
+ * mitad de la publicacion, el run falla en vez de quedar en verde.
  *
  *   STORE_AGENT_PANEL=https://storely.cc \
  *   STORE_AGENT_RELEASE_TOKEN=... \
@@ -16,6 +18,7 @@
  *   --panel=<url>     pisa STORE_AGENT_PANEL
  *   --token=...       pisa STORE_AGENT_RELEASE_TOKEN
  *   --dry-run         compila y lista lo que subiria, sin tocar la red
+ *   --verify-only     no sube nada: solo compara lo publicado con dist/
  */
 
 import { createHash } from 'node:crypto';
@@ -46,6 +49,7 @@ function fail(message: string): never {
 }
 
 const dryRun = args.includes('--dry-run');
+const verifyOnly = args.includes('--verify-only');
 const skipBuild = args.includes('--skip-build');
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as {
     version: string;
@@ -75,7 +79,7 @@ if (declared !== version) {
     );
 }
 
-if (!dryRun && (panel === '' || token === '')) {
+if (!dryRun && !verifyOnly && (panel === '' || token === '')) {
     fail(
         'Faltan STORE_AGENT_PANEL y STORE_AGENT_RELEASE_TOKEN. ' +
             'El token es el mismo STORE_AGENT_RELEASE_TOKEN del .env del panel.',
@@ -91,7 +95,7 @@ const files = [
     { name: 'storely-agent-windows-x64.exe', path: join(ROOT, 'dist/storely-agent-windows-x64.exe') },
 ];
 
-if (!skipBuild) {
+if (!skipBuild && !verifyOnly) {
     console.log('Compilando macOS arm64/x64 y Windows x64...');
 
     const build = Bun.spawnSync(['bun', 'run', 'build'], {
@@ -167,60 +171,133 @@ if (dryRun) {
     process.exit(0);
 }
 
-for (const file of files) {
-    console.log(`Subiendo ${file.name}...`);
+/**
+ * Plataformas del manifiesto y el binario local del que sale cada hash.
+ *
+ * Es lo que compara la verificacion final: si un deploy recreo el contenedor a
+ * mitad de la publicacion, el manifiesto queda apuntando a otro archivo y las
+ * cajas rechazan la actualizacion ("no coincide con el sha256 publicado").
+ */
+const platforms: Record<string, string> = {
+    'darwin-arm64': join(ROOT, 'dist/storely-agent-macos-arm64'),
+    'darwin-x64': join(ROOT, 'dist/storely-agent-macos-x64'),
+    'win32-x64': join(ROOT, 'dist/storely-agent-windows-x64.exe'),
+};
 
-    const digest = await upload(file);
-
-    console.log(`  sha256 ${digest}`);
-}
-
-const finished = await fetch(`${panel}/agent/releases/publish/finish`, {
-    method: 'POST',
-    headers: {
-        'X-Storely-Release': token,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-    },
-    body: JSON.stringify({ version }),
-});
-
-if (!finished.ok) {
-    fail(
-        `No se pudo cerrar la publicacion: ${finished.status} ` +
-            `${await finished.text()}`,
-    );
-}
-
-// Lo que ve una caja: el manifiesto publico tiene que traer la version nueva
-// y el hash de cada binario que acaba de subirse.
-const manifestResponse = await fetch(
-    `${panel}/agent/releases/manifest.json`,
-    { headers: { Accept: 'application/json' } },
-);
-
-if (!manifestResponse.ok) {
-    fail(`El manifiesto publico respondio ${manifestResponse.status}.`);
-}
-
-const manifest = (await manifestResponse.json()) as {
+type Manifest = {
     version: string;
     platforms: Record<string, { url: string; sha256: string }>;
 };
 
-if (manifest.version !== version) {
-    fail(
-        `El manifiesto quedo en ${manifest.version}, se esperaba ${version}.`,
+/** Manifiesto publico sin cache: una copia vieja daria un verde falso. */
+async function publicManifest(): Promise<Manifest> {
+    const response = await fetch(
+        `${panel}/agent/releases/manifest.json?verify=${Date.now()}`,
+        { headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' } },
     );
+
+    if (!response.ok) {
+        fail(`El manifiesto publico respondio ${response.status}.`);
+    }
+
+    return (await response.json()) as Manifest;
 }
 
-for (const [platform, entry] of Object.entries(manifest.platforms)) {
-    if (!entry.sha256) {
-        fail(`El manifiesto no trae el hash de ${platform}.`);
+/** Lo que no coincide entre el manifiesto publicado y los binarios de dist/. */
+function differences(manifest: Manifest): string[] {
+    const problems: string[] = [];
+
+    if (manifest.version !== version) {
+        problems.push(
+            `version: el manifiesto dice ${manifest.version}, ` +
+                `se publico ${version}`,
+        );
+    }
+
+    for (const [platform, path] of Object.entries(platforms)) {
+        const published = manifest.platforms[platform]?.sha256 ?? '';
+
+        if (published === '') {
+            problems.push(`${platform}: el manifiesto no lo trae`);
+            continue;
+        }
+
+        const compiled = sha256(path);
+
+        if (published !== compiled) {
+            problems.push(
+                `${platform}: publicado ${published.slice(0, 12)}, ` +
+                    `compilado ${compiled.slice(0, 12)}`,
+            );
+        }
+    }
+
+    return problems;
+}
+
+if (!verifyOnly) {
+    for (const file of files) {
+        console.log(`Subiendo ${file.name}...`);
+
+        const digest = await upload(file);
+
+        console.log(`  sha256 ${digest}`);
+    }
+
+    const finished = await fetch(`${panel}/agent/releases/publish/finish`, {
+        method: 'POST',
+        headers: {
+            'X-Storely-Release': token,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+        },
+        body: JSON.stringify({ version }),
+    });
+
+    if (!finished.ok) {
+        fail(
+            `No se pudo cerrar la publicacion: ${finished.status} ` +
+                `${await finished.text()}`,
+        );
     }
 }
 
-console.log(`\n✓ Agente ${version} publicado.`);
+// Lo que ve una caja: el manifiesto publico tiene que traer la version nueva y
+// el mismo sha256 de cada binario. Si un deploy estaba reemplazando el
+// contenedor, lo subido puede haber caido en el que se apaga; dos reintentos
+// separados por 10 s descartan un corte momentaneo antes de fallar.
+let problems = differences(await publicManifest());
+
+for (let attempt = 1; problems.length > 0 && attempt <= 2; attempt++) {
+    console.log('\nEl manifiesto publico no coincide:');
+
+    for (const problem of problems) {
+        console.log(`  · ${problem}`);
+    }
+
+    console.log(`Reintento ${attempt} de 2 en 10 s...`);
+
+    await Bun.sleep(10_000);
+    problems = differences(await publicManifest());
+}
+
+if (problems.length > 0) {
+    fail(
+        'Lo publicado no coincide con los binarios compilados:\n' +
+            problems.map((problem) => `  · ${problem}`).join('\n') +
+            '\n\nSuele pasar cuando la publicacion corre mientras un deploy ' +
+            'reemplaza el contenedor: lo subido quedo en el que se apago. ' +
+            'Repite el workflow con el deploy terminado y confirma que ' +
+            'storage/app/agent este en un volumen persistente.',
+    );
+}
+
+console.log(`\n✓ Agente ${version} publicado y verificado.`);
+
+for (const [platform, path] of Object.entries(platforms)) {
+    console.log(`  ${platform.padEnd(12)} ${sha256(path).slice(0, 16)}...`);
+}
+
 console.log(`  Manifiesto: ${panel}/agent/releases/manifest.json`);
 console.log(
     '  Las cajas con actualizacion activa lo toman al reiniciar el agente.',
