@@ -94,9 +94,11 @@ modo supervisor (`--supervise`) **sin ventana**. La tarea se repite cada
 minuto; el lanzador consulta `/health` antes de arrancar, asi que si el agente
 ya responde no hace nada y si murio lo levanta, sin dos procesos peleando por
 el puerto. El supervisor reinicia el proceso si se cae y aplica las
-actualizaciones. Nada depende de una terminal abierta. Si el equipo no permite
-crear tareas programadas, cae al lanzador oculto de la carpeta Inicio, tambien
-con supervisor.
+actualizaciones. Nada depende de una terminal abierta. El mismo lanzador
+oculto se copia ademas a la carpeta Inicio: si la tarea programada no llega a
+arrancar (politicas del equipo, un estado raro del programador), al iniciar
+sesion el agente se levanta igual; y si ya esta vivo el lanzador mira `/health`
+y no hace nada, asi que no hay dos procesos peleando por el puerto.
 
 El instalador tambien deja **Storely Agente** en el menu Inicio: si la caja se
 quedo sin agente, ese acceso lo levanta y abre la app local
@@ -111,15 +113,31 @@ version anterior antes de copiar (Windows bloquea el `.exe` en ejecucion).
 Para revisar una caja:
 
 ```powershell
-Get-ScheduledTask -TaskName 'Storely Agent' | Format-List State, LastTaskResult
+Get-ScheduledTask -TaskName 'Storely Agent' | Format-List State
+Get-ScheduledTaskInfo -TaskName 'Storely Agent' | Format-List LastRunTime, LastTaskResult
+(Get-ScheduledTask -TaskName 'Storely Agent').Actions | Format-List Execute, Arguments
 Invoke-RestMethod http://127.0.0.1:9100/health
 Get-Content "$env:APPDATA\Storely\agent\agent.log" -Tail 20
 ```
+
+`Get-ScheduledTask` no tiene `LastTaskResult`: pedirlo ahi imprime el resultado
+en blanco aunque la tarea si haya corrido (parece que nunca arranco). El dato
+sale de `Get-ScheduledTaskInfo`.
 
 Lo normal es `State : Ready` y `/health` respondiendo. En una caja con el
 instalador viejo puede quedar `LastTaskResult : 3221225786` (`0xC000013A`):
 esa consola cerrada mato al agente. Con la tarea actual el proceso ya no tiene
 ventana, asi que eso no vuelve a pasar.
+
+Si queda `State : Ready` y `/health` no responde, el agente no llego a
+arrancar. El instalador actual ya no termina en un aviso mudo: si la tarea no
+lo levanta, prueba el lanzador oculto, despues el binario directo, y siempre
+escribe la version instalada, la accion y el ultimo resultado de la tarea y las
+ultimas lineas del registro. A mano, el error se ve asi:
+
+```powershell
+& "$env:APPDATA\Storely\agent\storely-agent.exe" --supervise
+```
 
 Las cajas con una version anterior a la 0.3.10 necesitan **volver a ejecutar el
 instalador una vez**: el arranque viejo (un `.vbs` de la carpeta Inicio, o la

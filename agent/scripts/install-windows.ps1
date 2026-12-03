@@ -36,8 +36,24 @@ if ($BinaryFile -ne '') {
 } elseif ($BinaryUrl -ne '') {
     $Temp = Join-Path $env:TEMP ("storely-agent-{0}.exe" -f [guid]::NewGuid().ToString('N'))
     Write-Host 'Descargando el agente de Storely...'
-    Invoke-WebRequest -UseBasicParsing -Uri $BinaryUrl -OutFile $Temp
-    $Source = $Temp
+
+    # Una descarga que falla no puede dejar la caja sin nada: si ya hay un
+    # binario instalado se arranca ese y el instalador sigue hasta el final,
+    # que es donde se explica el estado real del agente.
+    try {
+        Invoke-WebRequest -UseBasicParsing -Uri $BinaryUrl -OutFile $Temp
+        $Source = $Temp
+    } catch {
+        Remove-Item -Force $Temp -ErrorAction SilentlyContinue
+        $Temp = $null
+
+        if (-not (Test-Path $Bin)) {
+            throw "No se pudo descargar el agente: $($_.Exception.Message)"
+        }
+
+        Write-Warning "No se pudo descargar la version nueva ($($_.Exception.Message)). Se arranca la que ya esta instalada."
+        $Source = $Bin
+    }
 } else {
     $Root = Split-Path -Parent $PSScriptRoot
     $Source = Join-Path $Root 'dist\storely-agent-windows-x64.exe'
@@ -71,7 +87,13 @@ Stop-StorelyAgent
 
 $Copied = $false
 
-for ($i = 0; $i -lt 10; $i++) {
+# Sin descarga nueva se reinstala lo que ya esta en su sitio, y el archivo no
+# se puede copiar sobre si mismo.
+if ($Source -eq $Bin) {
+    $Copied = $true
+}
+
+for ($i = 0; ($i -lt 10) -and (-not $Copied); $i++) {
     try {
         Copy-Item -Force $Source $Bin
         $Copied = $true
@@ -110,6 +132,7 @@ if ($UpdateUrl -ne '') {
 
 $InitOutput = & $Bin --init
 $Token = ($InitOutput | Select-String '^Token: ' | Select-Object -First 1) -replace '^Token: ', ''
+$InstalledVersion = ($InitOutput | Select-String '^Storely print agent ' | Select-Object -First 1) -replace '^Storely print agent ', ''
 
 # Puerto configurado (por defecto 9100): lo usan el lanzador oculto y la
 # comprobacion final de que el agente responde.
@@ -215,8 +238,9 @@ if ($NoScriptHost) {
     $ActionArgs = '"' + $Runner + '"'
 }
 
-# El lanzador viejo (.vbs) se elimina: con la tarea programada arrancarian dos
-# agentes y uno de los dos se quedaria sin puerto.
+# El lanzador viejo (.vbs) se reemplaza: el anterior arrancaba el agente sin
+# mirar si ya estaba vivo y, junto a la tarea, dejaba dos procesos peleando por
+# el puerto. El nuevo se escribe mas abajo con la comprobacion de /health.
 Remove-Item -Force $Launcher -ErrorAction SilentlyContinue
 
 $Registered = $false
@@ -269,12 +293,13 @@ try {
     Write-Warning "No se pudo registrar la tarea programada: $($_.Exception.Message)"
 }
 
-if (-not $Registered) {
-    # Respaldo para equipos donde no se pueden crear tareas programadas: el
-    # lanzador oculto de la carpeta Inicio, con el mismo modo supervisor.
-    $Vbs = 'Set shell = CreateObject("WScript.Shell")' + "`r`n" +
-        'shell.Run Chr(34) & "' + $Bin + '" & Chr(34) & " --supervise", 0, False'
-    Set-Content -Path $Launcher -Value $Vbs -Encoding ASCII
+# Segundo cinturon en la carpeta Inicio, con el mismo lanzador oculto: si la
+# tarea programada no arranca (politicas del equipo, un estado raro del
+# programador de tareas) el agente se levanta igual al iniciar sesion, y si ya
+# esta vivo el lanzador mira /health y no hace nada. Sin host de scripts no hay
+# respaldo posible: la tarea es lo unico que puede arrancarlo.
+if (-not $NoScriptHost) {
+    Copy-Item -Force $Runner $Launcher -ErrorAction SilentlyContinue
 }
 
 if ($Registered) {
@@ -306,42 +331,113 @@ try {
     Write-Warning "No se pudo crear el acceso directo: $($_.Exception.Message)"
 }
 
-$Version = $null
-$Ready = $false
-
-for ($i = 0; $i -lt 40; $i++) {
+function Get-AgentHealth {
     try {
-        $Health = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 2
+        $Result = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 2
 
-        if ($Health.ok) {
-            $Ready = $true
-            $Version = $Health.version
-
-            break
+        if ($Result.ok) {
+            return $Result
         }
     } catch {
         # Todavia arrancando.
     }
 
-    Start-Sleep -Milliseconds 500
+    return $null
 }
 
-$AutoStart = if ($Registered) { "tarea programada '$TaskName'" } else { $Launcher }
+function Wait-Agent([int]$Tries) {
+    for ($i = 0; $i -lt $Tries; $i++) {
+        $Result = Get-AgentHealth
+
+        if ($null -ne $Result) {
+            return $Result
+        }
+
+        Start-Sleep -Milliseconds 500
+    }
+
+    return $null
+}
+
+$Health = Wait-Agent 40
+
+# La tarea puede quedar en Ready sin arrancar nada (politicas del equipo, un
+# estado raro del programador o un lanzador viejo). Antes de rendirse se prueba
+# el mismo lanzador a mano y, como ultimo recurso, el binario directo: lo
+# primero es que la caja vuelva a imprimir, y el aviso final dice que fallo.
+if (($null -eq $Health) -and (-not $NoScriptHost)) {
+    Write-Host 'La tarea no levanto el agente; probando el lanzador oculto...'
+
+    try {
+        Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\wscript.exe') `
+            -ArgumentList ('"' + $Runner + '"') -WindowStyle Hidden -ErrorAction Stop
+    } catch {
+        Write-Warning "No se pudo ejecutar el lanzador oculto: $($_.Exception.Message)"
+    }
+
+    $Health = Wait-Agent 30
+}
+
+if ($null -eq $Health) {
+    Write-Host 'El lanzador oculto tampoco respondio; arrancando el binario directo...'
+
+    try {
+        Start-Process -FilePath $Bin -ArgumentList '--supervise' -WindowStyle Hidden -ErrorAction Stop
+    } catch {
+        Write-Warning "No se pudo arrancar el binario: $($_.Exception.Message)"
+    }
+
+    $Health = Wait-Agent 30
+}
+
+$AutoStart = if ($Registered -and $NoScriptHost) {
+    "tarea programada '$TaskName'"
+} elseif ($Registered) {
+    "tarea programada '$TaskName' y lanzador de inicio"
+} else {
+    $Launcher
+}
+$ShownVersion = if ($InstalledVersion) { $InstalledVersion } else { '(no declarada)' }
 
 Write-Host "Agente instalado en: $Bin"
+Write-Host "Version instalada: $ShownVersion"
 Write-Host "Arranque automatico: $AutoStart"
 Write-Host "Acceso directo: $ShortcutPath"
 Write-Host "Registro: $Log"
 Write-Host "Token: $Token"
 Write-Host 'Pega ese token en Storely > Ajustes > Agente e impresoras.'
 
-if ($Ready) {
-    Write-Host "Agente respondiendo en http://127.0.0.1:$Port/ (version $Version)."
+if ($null -ne $Health) {
+    Write-Host "Agente respondiendo en http://127.0.0.1:$Port/ (version $($Health.version))."
 } else {
-    Write-Warning "El agente todavia no responde en http://127.0.0.1:$Port/."
+    Write-Warning "El agente no responde en http://127.0.0.1:$Port/."
+
+    # Sin estos datos la caja se ve "en rojo" y no hay por donde empezar.
+    # `LastTaskResult` solo existe en Get-ScheduledTaskInfo: pedirlo con
+    # Get-ScheduledTask devuelve vacio y parece que la tarea nunca corrio.
+    try {
+        $Task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+        $Info = Get-ScheduledTaskInfo -TaskName $TaskName
+
+        Write-Host "Tarea: $($Task.State) · ultimo inicio $($Info.LastRunTime) · resultado $($Info.LastTaskResult)"
+        Write-Host "Accion: $($Task.Actions[0].Execute) $($Task.Actions[0].Arguments)"
+    } catch {
+        Write-Host "Sin tarea registrada: $($_.Exception.Message)"
+    }
+
+    if (Test-Path $Runner) {
+        Write-Host "Lanzador oculto: $Runner"
+    } else {
+        Write-Warning "Falta el lanzador oculto en $Runner."
+    }
 
     if (Test-Path $Log) {
         Write-Host 'Ultimas lineas del registro:'
-        Get-Content $Log -Tail 15 | ForEach-Object { Write-Host "  $_" }
+        Get-Content $Log -Tail 20 | ForEach-Object { Write-Host "  $_" }
+    } else {
+        Write-Warning "No hay registro en $Log: el agente no llego a escribir nada."
     }
+
+    Write-Host 'Para ver el error en pantalla, ejecuta:'
+    Write-Host "  & `"$Bin`" --supervise"
 }
