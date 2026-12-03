@@ -18,7 +18,39 @@ La caja no necesita Bun ni Node: el panel entrega el binario ya compilado.
 
 El panel sirve los archivos con URLs firmadas de 12 horas; si el servidor
 define `STORE_AGENT_PUBLIC_URL`, usa esa base pública y estable (también para
-el manifiesto de actualizaciones). Para publicar los binarios en el servidor:
+el manifiesto de actualizaciones).
+
+## Publicar una version
+
+Un solo comando compila, sube los binarios y los instaladores, y comprueba que
+el manifiesto publico quedó con la version nueva:
+
+```bash
+cd code/storely-agent/agent
+export STORE_AGENT_PANEL=https://storely.cc
+export STORE_AGENT_RELEASE_TOKEN=...   # el mismo del .env del panel
+bun run release
+```
+
+Antes de publicar sube `version` en `package.json` y el valor por defecto de
+`config/agent.php` en el panel: el agente compara su version contra el
+manifiesto y solo se actualiza si la publicada es mayor.
+
+Opciones: `--skip-build` (publica lo que ya esta en `dist/`), `--version=x.y.z`
+(por defecto la de `package.json`), `--panel=` / `--token=` y `--dry-run`.
+
+El panel recibe cada archivo en fragmentos de 16 MB por
+`POST agent/releases/publish/chunk` con el header `X-Storely-Release`, porque
+Cloudflare corta los bodies de mas de 100 MB y el nginx del contenedor en
+24 MB. Al completarse los tres binarios el panel reescribe `manifest.json` con
+sus hashes. En el servidor hace falta una sola variable:
+
+```dotenv
+STORE_AGENT_RELEASE_TOKEN=un-token-largo-y-aleatorio
+```
+
+Sin esa variable la ruta de publicacion responde 404. Alternativa en el propio
+servidor, cuando los binarios ya estan en el disco del contenedor:
 
 ```bash
 php artisan agent:publish
@@ -46,7 +78,7 @@ bun run build          # macOS arm64/x64 y Windows x64 en dist/
 bash scripts/install-macos.sh --binary-file dist/storely-agent-macos-arm64 --origin http://mi-negocio.storely.test
 ```
 
-Windows (sin administrador, deja el arranque en la carpeta Inicio):
+Windows (sin administrador):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -BinaryFile dist\storely-agent-windows-x64.exe -Origin http://mi-negocio.storely.test
@@ -54,8 +86,45 @@ powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -BinaryFile
 
 El instalador copia el binario a la carpeta de datos del usuario, escribe el
 origen del panel (para que el navegador pueda hablar con el agente), genera el
-token y lo imprime. macOS deja un LaunchAgent con `KeepAlive`; Windows un
-lanzador oculto en la carpeta Inicio. Si se cae, macOS lo vuelve a levantar.
+token y lo imprime. macOS deja un LaunchAgent con `KeepAlive`.
+
+En Windows deja una tarea programada que arranca al iniciar sesion y ejecuta,
+a traves de `wscript.exe`, el lanzador `start-agent.vbs`: abre el agente en
+modo supervisor (`--supervise`) **sin ventana**. La tarea se repite cada
+minuto; el lanzador consulta `/health` antes de arrancar, asi que si el agente
+ya responde no hace nada y si murio lo levanta, sin dos procesos peleando por
+el puerto. El supervisor reinicia el proceso si se cae y aplica las
+actualizaciones. Nada depende de una terminal abierta. Si el equipo no permite
+crear tareas programadas, cae al lanzador oculto de la carpeta Inicio, tambien
+con supervisor.
+
+El instalador tambien deja **Storely Agente** en el menu Inicio: si la caja se
+quedo sin agente, ese acceso lo levanta y abre la app local
+(`http://127.0.0.1:9100/`) en el navegador. Si una politica deshabilita el
+Windows Script Host, la tarea ejecuta el `.exe` directo: vuelve la ventana de
+consola, pero la caja imprime.
+
+Registro en Windows: `%APPDATA%\Storely\agent\agent.log` (rota a 2 MB).
+Reinstalar no genera token nuevo ni pierde las impresoras, y ahora detiene la
+version anterior antes de copiar (Windows bloquea el `.exe` en ejecucion).
+
+Para revisar una caja:
+
+```powershell
+Get-ScheduledTask -TaskName 'Storely Agent' | Format-List State, LastTaskResult
+Invoke-RestMethod http://127.0.0.1:9100/health
+Get-Content "$env:APPDATA\Storely\agent\agent.log" -Tail 20
+```
+
+Lo normal es `State : Ready` y `/health` respondiendo. En una caja con el
+instalador viejo puede quedar `LastTaskResult : 3221225786` (`0xC000013A`):
+esa consola cerrada mato al agente. Con la tarea actual el proceso ya no tiene
+ventana, asi que eso no vuelve a pasar.
+
+Las cajas con una version anterior a la 0.3.10 necesitan **volver a ejecutar el
+instalador una vez**: el arranque viejo (un `.vbs` de la carpeta Inicio, o la
+tarea lanzando el `.exe` de consola) no puede repararse solo. El instalador
+nuevo borra ese lanzador y deja la tarea con el lanzador oculto.
 
 Configuración estable (no depende de la carpeta donde se ejecute):
 
@@ -165,6 +234,17 @@ tardaba en responder. Las causas y lo que hace el agente ahora:
 El lenguaje no era el problema: Bun compila un binario único sin instalar Node
 en la caja y las pruebas de la cola corren con `bun test`. Lo que fallaba era
 la concurrencia y los tiempos, no el runtime.
+
+En Windows se sumaban cuatro problemas de plataforma: el arranque colgaba de
+un `.vbs` de la carpeta Inicio (y la tarea lanzaba el `.exe` de consola, asi
+que cerrar su ventana mataba al agente con `0xC000013A`), nadie reiniciaba el
+agente si se caía, la actualización automática lo relanzaba dentro de una
+ventana de PowerShell que se podía cerrar, y la topbar listaba impresoras cada
+pocos segundos con un PowerShell nuevo sin timeout (con el spooler colgado el
+panel mostraba la caja en rojo aunque el agente estuviera sano). Ahora hay
+supervisor, tarea programada con lanzador oculto, registro en archivo,
+instancia única, actualización por handshake y listado de impresoras con
+timeout y caché de 30 s.
 
 ## API
 

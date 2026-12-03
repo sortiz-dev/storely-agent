@@ -170,41 +170,101 @@ export async function sendToSystemPrinter(
     await sendToQueue(queue, data);
 }
 
-async function runCommand(command: string[]): Promise<string> {
-    const proc = Bun.spawn(command, { stdout: 'pipe', stderr: 'ignore' });
-    const output = await new Response(proc.stdout).text();
-    await proc.exited;
+const COMMAND_TIMEOUT_MS = 5000;
+const PRINTER_CACHE_MS = 30_000;
 
-    return output;
+/**
+ * Ejecuta un comando del sistema con tope de tiempo.
+ *
+ * En Windows `Get-Printer` depende del spooler y puede quedarse esperando
+ * para siempre: sin timeout la peticion del panel nunca volvia y el agente se
+ * veia desconectado aunque estuviera sano. `windowsHide` evita que el proceso
+ * (que no tiene consola) abra una ventana negra en cada consulta.
+ */
+async function runCommand(
+    command: string[],
+    timeoutMs = COMMAND_TIMEOUT_MS,
+): Promise<string> {
+    const proc = Bun.spawn(command, {
+        stdout: 'pipe',
+        stderr: 'ignore',
+        windowsHide: true,
+    });
+
+    let timedOut = false;
+    const timer = setTimeout(() => {
+        timedOut = true;
+
+        try {
+            proc.kill();
+        } catch {
+            // Ya habia salido.
+        }
+    }, timeoutMs);
+
+    try {
+        const output = await new Response(proc.stdout).text();
+
+        await proc.exited;
+
+        if (timedOut) {
+            throw new Error('El comando del sistema no respondio a tiempo');
+        }
+
+        return output;
+    } finally {
+        clearTimeout(timer);
+    }
 }
+
+let printersCache: { at: number; names: string[] } | null = null;
 
 /**
  * Nombres de las colas instaladas en el sistema. En Windows se consulta
  * PowerShell; en macOS/Linux, CUPS.
+ *
+ * El resultado se guarda 30 s: el panel y la topbar consultan seguido y cada
+ * consulta en Windows arranca un PowerShell. Los fallos tambien se guardan,
+ * para que un spooler caido no dispare un proceso nuevo cada cinco segundos.
  */
 export async function listSystemPrinters(): Promise<string[]> {
+    if (
+        printersCache !== null &&
+        Date.now() - printersCache.at < PRINTER_CACHE_MS
+    ) {
+        return printersCache.names;
+    }
+
+    let names: string[] = [];
+
     try {
         if (process.platform === 'win32') {
             const output = await runCommand([
                 'powershell',
+                '-NoLogo',
                 '-NoProfile',
+                '-NonInteractive',
                 '-Command',
                 'Get-Printer | Select-Object -ExpandProperty Name',
             ]);
 
-            return output
+            names = output
                 .split(/\r?\n/)
                 .map((line) => line.trim())
                 .filter((line) => line !== '');
+        } else {
+            const output = await runCommand(['lpstat', '-a']);
+
+            names = output
+                .split(/\r?\n/)
+                .map((line) => line.trim().split(/\s+/)[0] ?? '')
+                .filter((line) => line !== '');
         }
-
-        const output = await runCommand(['lpstat', '-a']);
-
-        return output
-            .split(/\r?\n/)
-            .map((line) => line.trim().split(/\s+/)[0] ?? '')
-            .filter((line) => line !== '');
     } catch {
-        return [];
+        names = [];
     }
+
+    printersCache = { at: Date.now(), names };
+
+    return names;
 }

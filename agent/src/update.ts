@@ -1,6 +1,7 @@
 import { chmod, rename, unlink, writeFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import type { AgentConfig } from './config';
+import { RESTART_FOR_UPDATE } from './supervisor';
 
 export type UpdateManifest = {
     version: string;
@@ -219,18 +220,34 @@ export async function applyUpdate(
     await writeFile(next, bytes);
     await chmod(next, 0o755);
 
+    if (process.env.STORE_AGENT_SUPERVISED === '1') {
+        // El supervisor espera a que este proceso salga, reemplaza el binario
+        // y vuelve a arrancar el agente. Es el camino normal en Windows: no
+        // depende de una ventana de PowerShell que alguien pueda cerrar.
+        setTimeout(() => process.exit(RESTART_FOR_UPDATE), 300);
+
+        return { updated: true, version: manifest.version };
+    }
+
     if (process.platform === 'win32') {
-        // Windows no permite pisar un .exe en ejecucion: un script espera a
-        // que el proceso salga, mueve el binario y arranca el nuevo.
+        // Sin supervisor, Windows no permite pisar un .exe en ejecucion: un
+        // script espera a que el proceso salga, mueve el binario y arranca el
+        // nuevo en modo supervisor para que quede protegido.
         const script = [
             'Start-Sleep -Milliseconds 900',
             `Move-Item -Force "${next}" "${executable}"`,
-            `Start-Process "${executable}"`,
+            `Start-Process -WindowStyle Hidden "${executable}" "--supervise"`,
         ].join('; ');
 
         Bun.spawn(
             ['powershell', '-NoProfile', '-WindowStyle', 'Hidden', '-Command', script],
-            { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' },
+            {
+                stdin: 'ignore',
+                stdout: 'ignore',
+                stderr: 'ignore',
+                windowsHide: true,
+                detached: true,
+            },
         );
     } else {
         await rename(next, executable);

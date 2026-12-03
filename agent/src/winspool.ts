@@ -237,7 +237,14 @@ class RawWorker {
                     '-File',
                     script,
                 ],
-                { stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' },
+                {
+                    stdin: 'pipe',
+                    stdout: 'pipe',
+                    stderr: 'ignore',
+                    // El agente corre sin consola: sin esto Windows abre una
+                    // ventana negra cada vez que se prepara la impresion.
+                    windowsHide: true,
+                },
             );
         } catch {
             throw new WorkerUnavailable('No se pudo arrancar PowerShell');
@@ -441,7 +448,7 @@ async function printOneShot(printer: string, data: Uint8Array): Promise<void> {
                 '-FilePath',
                 dataPath,
             ],
-            { stdout: 'ignore', stderr: 'pipe' },
+            { stdout: 'ignore', stderr: 'pipe', windowsHide: true },
         );
         const error = await new Response(proc.stderr).text();
         const code = await proc.exited;

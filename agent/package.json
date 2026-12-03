@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
   "name": "storely-print-agent",
-  "version": "0.3.8",
+  "version": "0.3.10",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,6 +11,7 @@
     "init": "bun src/main.ts --init",
     "build": "bun run build:macos && bun run build:windows",
     "build:macos": "bun build --compile --target=bun-darwin-arm64 src/main.ts --outfile dist/storely-agent-macos-arm64 && bun build --compile --target=bun-darwin-x64 src/main.ts --outfile dist/storely-agent-macos-x64",
-    "build:windows": "bun build --compile --target=bun-windows-x64 src/main.ts --outfile dist/storely-agent-windows-x64.exe"
+    "build:windows": "bun build --compile --target=bun-windows-x64 src/main.ts --outfile dist/storely-agent-windows-x64.exe",
+    "release": "bun scripts/release.ts"
   }
 }

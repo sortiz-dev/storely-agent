@@ -8,13 +8,14 @@ import {
     type PrinterWidth,
 } from './config';
 import { JobLog, type PrintJob } from './jobs';
+import { logError } from './log';
 import { PrintQueue } from './queue';
 import { corsHeaders, isOriginAllowed, tokenMatches } from './security';
 import { listSystemPrinters, warmUpWindowsPrinterIfNeeded } from './transport';
 import { renderPanel } from './ui';
 import { applyUpdate, checkForUpdate } from './update';
 
-export const VERSION = '0.3.8';
+export const VERSION = '0.3.10';
 export const MAX_BODY_BYTES = 256 * 1024;
 
 /**
@@ -326,6 +327,14 @@ export function startAgent(config: AgentConfig, options: AgentOptions = {}) {
         hostname: '127.0.0.1',
         port: config.port,
         maxRequestBodySize: MAX_BODY_BYTES,
+
+        // Una peticion que revienta se registra y devuelve 500: el agente
+        // sigue atendiendo la cola en vez de caerse entero.
+        error(error) {
+            logError('Error atendiendo una peticion', error);
+
+            return json({ error: 'Error interno del agente' }, 500);
+        },
 
         async fetch(request) {
             const origin = request.headers.get('origin');
