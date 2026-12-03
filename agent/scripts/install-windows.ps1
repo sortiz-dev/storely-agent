@@ -484,7 +484,7 @@ if ($null -ne $Health) {
         Write-Host 'Ultimas lineas del registro:'
         Get-Content $Log -Tail 20 | ForEach-Object { Write-Host "  $_" }
     } else {
-        Write-Warning "No hay registro en $Log: el agente no llego a escribir nada."
+        Write-Warning "No hay registro en ${Log}: el agente no llego a escribir nada."
     }
 
     Write-Host 'Para ver el error en pantalla, ejecuta:'
