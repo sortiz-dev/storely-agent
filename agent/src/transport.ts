@@ -138,7 +138,11 @@ function flushAndClose(socket: Socket): Promise<void> {
 
 async function sendToQueue(queue: string, data: Uint8Array): Promise<void> {
     if (process.platform === 'win32') {
-        await printOnWindows(queue, data);
+        try {
+            await printOnWindows(queue, data);
+        } catch (error) {
+            throw (await explainMissingPrinter(queue, error)) ?? error;
+        }
 
         return;
     }
@@ -155,11 +159,55 @@ async function sendToQueue(queue: string, data: Uint8Array): Promise<void> {
         const code = await proc.exited;
 
         if (code !== 0) {
-            throw new Error(error.trim() || `lp termino con codigo ${code}`);
+            const failure = error.trim() || `lp termino con codigo ${code}`;
+
+            throw (await explainMissingPrinter(queue, failure)) ?? new Error(failure);
         }
     } finally {
         await unlink(path).catch(() => undefined);
     }
+}
+
+/**
+ * Traduce el fallo del sistema cuando la cola configurada ya no existe.
+ *
+ * `lp: No such file or directory` no habla del ticket: es la cola que se borro
+ * o se renombro (una impresora USB reinstalada con otro nombre, por ejemplo).
+ * Sin traducirlo la caja ve un error de archivo que no dice nada, reintenta
+ * cuatro veces y el trabajo queda en rojo. Se consulta la lista real y solo se
+ * cambia el mensaje si la impresora de verdad no esta: cualquier otro fallo
+ * (sin papel, spooler caido) se devuelve tal cual. `null` = no tocar el error.
+ */
+async function explainMissingPrinter(
+    queue: string,
+    error: unknown,
+): Promise<Error | null> {
+    const message = error instanceof Error ? error.message : String(error);
+
+    if (!/no such file|does not exist|not exist|invalid|no es valido/i.test(message)) {
+        return null;
+    }
+
+    let names: string[];
+
+    try {
+        names = await readSystemPrinterNames();
+    } catch {
+        return null;
+    }
+
+    if (names.includes(queue)) {
+        return null;
+    }
+
+    const detected =
+        names.length > 0
+            ? ` Detectadas: ${names.join(', ')}.`
+            : ' No hay ninguna impresora instalada en esta caja.';
+
+    return new Error(
+        `La impresora "${queue}" ya no esta en esta caja.${detected} Elige la impresora en Ajustes > Agente e impresoras.`,
+    );
 }
 
 /** Imprime en una cola instalada del sistema (USB) por su nombre. */
@@ -217,6 +265,32 @@ async function runCommand(
     }
 }
 
+/** Nombres de las colas instaladas, sin cache: se usa al explicar un fallo. */
+async function readSystemPrinterNames(): Promise<string[]> {
+    if (process.platform === 'win32') {
+        const output = await runCommand([
+            'powershell',
+            '-NoLogo',
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            'Get-Printer | Select-Object -ExpandProperty Name',
+        ]);
+
+        return output
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter((line) => line !== '');
+    }
+
+    const output = await runCommand(['lpstat', '-a']);
+
+    return output
+        .split(/\r?\n/)
+        .map((line) => line.trim().split(/\s+/)[0] ?? '')
+        .filter((line) => line !== '');
+}
+
 let printersCache: { at: number; names: string[] } | null = null;
 
 /**
@@ -238,28 +312,7 @@ export async function listSystemPrinters(): Promise<string[]> {
     let names: string[] = [];
 
     try {
-        if (process.platform === 'win32') {
-            const output = await runCommand([
-                'powershell',
-                '-NoLogo',
-                '-NoProfile',
-                '-NonInteractive',
-                '-Command',
-                'Get-Printer | Select-Object -ExpandProperty Name',
-            ]);
-
-            names = output
-                .split(/\r?\n/)
-                .map((line) => line.trim())
-                .filter((line) => line !== '');
-        } else {
-            const output = await runCommand(['lpstat', '-a']);
-
-            names = output
-                .split(/\r?\n/)
-                .map((line) => line.trim().split(/\s+/)[0] ?? '')
-                .filter((line) => line !== '');
-        }
+        names = await readSystemPrinterNames();
     } catch {
         names = [];
     }
