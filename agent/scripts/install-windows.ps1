@@ -244,12 +244,12 @@ if ($NoScriptHost) {
 Remove-Item -Force $Launcher -ErrorAction SilentlyContinue
 
 $Registered = $false
+$LastRegisterError = $null
 
 try {
     $Identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 
     $Action = New-ScheduledTaskAction -Execute $ActionExec -Argument $ActionArgs -WorkingDirectory $AgentDir
-    $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $Identity
     $Settings = New-ScheduledTaskSettingsSet `
         -AllowStartIfOnBatteries `
         -DontStopIfGoingOnBatteries `
@@ -265,32 +265,66 @@ try {
     # consola cerrada). Ademas del disparador de inicio de sesion, la tarea se
     # reintenta cada minuto: si el agente ya esta vivo el intento se ignora
     # (-MultipleInstances IgnoreNew) y si murio se levanta solo, sin terminal.
-    $Repetitions = @([TimeSpan]::MaxValue, (New-TimeSpan -Days 3650))
+    $Repetitions = @([TimeSpan]::MaxValue, (New-TimeSpan -Days 3650), (New-TimeSpan -Days 1))
 
     foreach ($Duration in $Repetitions) {
         try {
-            $Trigger.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) `
+            # Un disparador nuevo por intento: reutilizar el objeto deja la
+            # repeticion del intento anterior pegada si la llamada falla.
+            $RepeatTrigger = New-ScheduledTaskTrigger -AtLogOn -User $Identity
+            $RepeatTrigger.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) `
                 -RepetitionInterval (New-TimeSpan -Minutes 1) `
                 -RepetitionDuration $Duration).Repetition
 
-            Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Principal $Principal -Force | Out-Null
+            Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $RepeatTrigger -Settings $Settings -Principal $Principal -Force -ErrorAction Stop | Out-Null
             $Registered = $true
 
             break
         } catch {
             # Esta version de Windows rechaza esa duracion: se prueba la corta.
+            $LastRegisterError = $_.Exception.Message
         }
     }
 
     if (-not $Registered) {
-        # Sin repeticion sigue siendo mejor que ningun arranque automatico.
-        $Trigger.Repetition = $null
-
-        Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Principal $Principal -Force | Out-Null
-        $Registered = $true
+        # Sin repeticion sigue siendo mejor que ningun arranque automatico: el
+        # supervisor ya reinicia al agente y el lanzador de la carpeta Inicio
+        # cubre el proximo inicio de sesion. Se registra con un disparador
+        # nuevo porque asignar $null a Repetition falla, y ese error dejaba la
+        # tarea vieja intacta: la del .exe de consola que abre ventana.
+        try {
+            Register-ScheduledTask -TaskName $TaskName -Action $Action `
+                -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $Identity) `
+                -Settings $Settings -Principal $Principal -Force -ErrorAction Stop | Out-Null
+            $Registered = $true
+        } catch {
+            $LastRegisterError = $_.Exception.Message
+        }
     }
 } catch {
-    Write-Warning "No se pudo registrar la tarea programada: $($_.Exception.Message)"
+    $LastRegisterError = $_.Exception.Message
+}
+
+if (-not $Registered) {
+    Write-Warning "No se pudo registrar la tarea programada: $LastRegisterError"
+}
+
+# Lo que quedo guardado, no lo que creiamos: si la tarea sigue siendo la vieja
+# (el .exe de consola) hay que decirlo, porque el usuario puede cerrar esa
+# ventana y Windows mata al agente con 0xC000013A.
+if ($Registered) {
+    try {
+        $StoredTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+        $StoredExec = [string]$StoredTask.Actions[0].Execute
+        $StoredArgs = [string]$StoredTask.Actions[0].Arguments
+
+        if (($StoredExec -ne $ActionExec) -or ($StoredArgs -ne $ActionArgs)) {
+            Write-Warning "La tarea quedo con otra accion: $StoredExec $StoredArgs"
+            $Registered = $false
+        }
+    } catch {
+        Write-Warning "No se pudo leer la tarea registrada: $($_.Exception.Message)"
+    }
 }
 
 # Segundo cinturon en la carpeta Inicio, con el mismo lanzador oculto: si la
@@ -303,7 +337,11 @@ if (-not $NoScriptHost) {
 }
 
 if ($Registered) {
-    Start-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    try {
+        Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+    } catch {
+        Write-Warning "No se pudo iniciar la tarea programada: $($_.Exception.Message)"
+    }
 } else {
     Start-Process -FilePath $Bin -ArgumentList '--supervise' -WindowStyle Hidden
 }
@@ -399,9 +437,20 @@ $AutoStart = if ($Registered -and $NoScriptHost) {
 }
 $ShownVersion = if ($InstalledVersion) { $InstalledVersion } else { '(no declarada)' }
 
+$LaunchMode = if ($NoScriptHost) {
+    'NO · el Windows Script Host esta deshabilitado: la tarea ejecuta el .exe de consola y abre ventana'
+} else {
+    'si · wscript + start-agent.vbs'
+}
+
 Write-Host "Agente instalado en: $Bin"
 Write-Host "Version instalada: $ShownVersion"
 Write-Host "Arranque automatico: $AutoStart"
+Write-Host "Arranque sin ventana: $LaunchMode"
+
+if ($NoScriptHost) {
+    Write-Warning 'El Windows Script Host esta deshabilitado (HKLM\SOFTWARE\Microsoft\Windows Script Host\Settings\Enabled = 0). Por eso el arranque abre una ventana de consola; si se cierra, Windows mata al agente con 0xC000013A. Un administrador puede volver a habilitarlo y despues ejecutar otra vez este instalador.'
+}
 Write-Host "Acceso directo: $ShortcutPath"
 Write-Host "Registro: $Log"
 Write-Host "Token: $Token"

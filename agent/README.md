@@ -139,6 +139,15 @@ ultimas lineas del registro. A mano, el error se ve asi:
 & "$env:APPDATA\Storely\agent\storely-agent.exe" --supervise
 ```
 
+Dos pistas que ahora imprime el instalador:
+
+- `Arranque sin ventana: NO · el Windows Script Host esta deshabilitado`: la
+  tarea vuelve a ejecutar el `.exe` de consola y esa ventana, al cerrarse, mata
+  al agente con `0xC000013A`. Lo habilita un administrador.
+- `Execute` de la tarea apuntando al `.exe` en vez de a `wscript.exe`: el
+  registro de la tarea fallo (el instalador ya no lo silencia, imprime el
+  motivo) y la caja sigue con la tarea vieja.
+
 Las cajas con una version anterior a la 0.3.10 necesitan **volver a ejecutar el
 instalador una vez**: el arranque viejo (un `.vbs` de la carpeta Inicio, o la
 tarea lanzando el `.exe` de consola) no puede repararse solo. El instalador
