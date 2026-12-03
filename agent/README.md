@@ -56,6 +56,27 @@ servidor, cuando los binarios ya estan en el disco del contenedor:
 php artisan agent:publish
 ```
 
+### Publicar desde GitHub
+
+El workflow `.github/workflows/release-agent.yml` corre `bun run release` en
+cada tag `vX.Y.Z`, que tiene que coincidir con `agent/package.json`. Solo hace
+falta el secret `STORE_AGENT_RELEASE_TOKEN` en el repo:
+
+```bash
+git tag v0.3.11 && git push origin v0.3.11
+```
+
+**Run workflow** en la pestana Actions republica la version que ya esta en
+`package.json` sin crear un tag. Es lo que hay que usar cuando un despliegue
+del panel recrea el contenedor y `/agent/releases/` empieza a responder 404:
+el mismo commit vuelve a subir binarios, instaladores y manifiesto.
+
+Los archivos publicados viven en `storage/app/agent` del contenedor, asi que
+sin un volumen persistente se pierden en cada despliegue. El negocio necesita
+**Persistent Storage** montado en `/var/www/html/storage/app`; en esa misma
+carpeta estan las imagenes de marca (`storage/app/public`), que tambien se
+perdian en cada deploy.
+
 ## App local
 
 El agente sirve una app en `http://127.0.0.1:9100/` (también en `/ui`) para

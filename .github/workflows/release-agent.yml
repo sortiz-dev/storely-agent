@@ -1,0 +1,62 @@
+name: Publicar agente
+
+# Publica instaladores, binarios y manifiesto en el panel al empujar un tag
+# `vX.Y.Z` (que tiene que coincidir con `agent/package.json`).
+#
+# "Run workflow" republica la version que ya esta en `agent/package.json` sin
+# crear un tag: es el boton para restaurar lo publicado cuando un despliegue
+# del panel recrea el contenedor y deja la carpeta de releases vacia.
+#
+# Requiere el secret STORE_AGENT_RELEASE_TOKEN (el mismo del .env del panel).
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+concurrency:
+  group: publicar-agente
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1'
+
+      - name: Comprobar el token de publicacion
+        env:
+          TOKEN: ${{ secrets.STORE_AGENT_RELEASE_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::Falta el secret STORE_AGENT_RELEASE_TOKEN en el repo."
+            exit 1
+          fi
+
+      - name: Comprobar que el tag coincide con la version
+        if: startsWith(github.ref, 'refs/tags/')
+        working-directory: agent
+        run: |
+          VERSION="$(grep -m1 '"version"' package.json | sed -E 's/.*"version": *"([^"]+)".*/\1/')"
+          TAG="${GITHUB_REF_NAME#v}"
+
+          echo "tag: ${TAG} · agent/package.json: ${VERSION}"
+
+          if [ "$VERSION" != "$TAG" ]; then
+            echo "::error::El tag ${GITHUB_REF_NAME} no coincide con agent/package.json (${VERSION})."
+            exit 1
+          fi
+
+      - name: Compilar y publicar
+        working-directory: agent
+        env:
+          STORE_AGENT_PANEL: https://storely.cc
+          STORE_AGENT_RELEASE_TOKEN: ${{ secrets.STORE_AGENT_RELEASE_TOKEN }}
+        run: bun run release
