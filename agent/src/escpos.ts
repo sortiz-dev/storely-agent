@@ -24,6 +24,10 @@ export type TicketPayload = {
         city?: string | null;
         phone?: string | null;
         schedule?: string | null;
+        /** Línea corta antes de los datos (NIT, mensaje del negocio). */
+        header?: string | null;
+        /** Logo ya convertido a una tinta: ancho y alto en puntos. */
+        logo?: { width: number; height: number; data: string } | null;
     } | null;
     number?: string | null;
     date?: string | null;
@@ -97,6 +101,13 @@ const LABEL_TOP_MARGIN_MM = 6;
 
 /** Tope de las líneas extra configurables: más que esto es papel tirado. */
 const MAX_EXTRA_FEED = 8;
+
+/**
+ * Aire entre el logo y el nombre del negocio. El raster termina en el borde
+ * de la tinta y el texto arranca en la línea siguiente, así que sin este
+ * margen el nombre salía pegado al logo.
+ */
+const LOGO_GAP_MM = 4;
 
 /**
  * Líneas extra del negocio. Un valor ausente, raro o fuera de rango se trata
@@ -251,6 +262,31 @@ class EscPos {
         return this.raw(0x1b, 0x70, 0x00, 0x19, 0xfa);
     }
 
+    /**
+     * Imagen de una tinta (GS v 0). Los bytes llegan ya empaquetados desde el
+     * servidor: el agente no decodifica PNG ni SVG.
+     */
+    image(width: number, height: number, data: string): this {
+        const bytes = Buffer.from(data, 'base64');
+
+        // GS v 0 pide BYTES por fila, no puntos. Con el ancho en puntos la
+        // térmica leía ocho filas como una sola y el logo salía en blanco o
+        // como una banda negra.
+        const rowBytes = Math.ceil(width / 8);
+        const expected = rowBytes * height;
+
+        // Un logo con bits de menos imprimiría basura: se omite.
+        if (width < 1 || height < 1 || bytes.length < expected) {
+            return this;
+        }
+
+        return this.raw(
+            0x1d, 0x76, 0x30, 0x00,
+            rowBytes & 0xff, (rowBytes >> 8) & 0xff,
+            height & 0xff, (height >> 8) & 0xff,
+        ).raw(...bytes.subarray(0, expected));
+    }
+
     line(left: string, right: string): this {
         const rightText = toPrinterText(right);
         const leftText = toPrinterText(left);
@@ -290,8 +326,19 @@ class EscPos {
 function renderHeader(printer: EscPos, business: TicketPayload['business']): void {
     printer.center();
 
+    if (business?.logo) {
+        printer
+            .image(business.logo.width, business.logo.height, business.logo.data)
+            .feedMm(LOGO_GAP_MM)
+            .feed(1);
+    }
+
     if (business?.name) {
         printer.bold().double().text(toPrinterText(business.name)).double(false).bold(false);
+    }
+
+    if (business?.header) {
+        printer.paragraphs(business.header);
     }
 
     for (const line of [business?.address, business?.city, business?.phone, business?.schedule]) {

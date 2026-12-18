@@ -261,3 +261,84 @@ describe('renderCommand', () => {
         expect(output.slice(0, header)).toContain('\u001bJ');
     });
 });
+
+describe('renderTicket con logo', () => {
+    const RASTER = [0x1d, 0x76, 0x30, 0x00];
+
+    it('manda el logo como raster antes del nombre', () => {
+        const logo = {
+            width: 8,
+            height: 2,
+            data: Buffer.from([0b10000001, 0b01111110]).toString('base64'),
+        };
+        const bytes = renderTicket(
+            { business: { name: 'Aurora', logo }, total: '$ 10.000' },
+            58,
+        );
+        // 8 puntos son 1 byte por fila, no 8.
+        const header = indexOf(bytes, [
+            ...RASTER, 0x01, 0x00, 0x02, 0x00,
+        ]);
+        const name = indexOf(bytes, Buffer.from('Aurora', 'latin1'));
+
+        expect(header).toBeGreaterThan(-1);
+        expect(name).toBeGreaterThan(header);
+        expect(Array.from(bytes.slice(header + 8, header + 10))).toEqual([
+            0b10000001, 0b01111110,
+        ]);
+
+        // Aire entre el logo y el nombre (ESC J): sin margen salían pegados.
+        const gap = Buffer.from(bytes).indexOf(Buffer.from([0x1b, 0x4a]), header);
+
+        expect(gap).toBeGreaterThan(header);
+        expect(gap).toBeLessThan(name);
+    });
+
+    it('imprime el mensaje de arriba bajo el nombre', () => {
+        const bytes = renderTicket(
+            {
+                business: {
+                    name: 'Aurora',
+                    header: 'NIT 900.123.456-7',
+                },
+                total: '$ 10.000',
+            },
+            58,
+        );
+        const output = Buffer.from(bytes).toString('latin1');
+        const name = output.indexOf('Aurora');
+        const header = output.indexOf('NIT 900.123.456-7');
+
+        expect(header).toBeGreaterThan(name);
+    });
+
+    it('manda los bytes por fila en el comando raster', () => {
+        const logo = {
+            width: 16,
+            height: 2,
+            data: Buffer.from([0b10000000, 0b00000000, 0b00000001, 0b00000001]).toString('base64'),
+        };
+        const bytes = renderTicket(
+            { business: { name: 'Aurora', logo }, total: '$ 10.000' },
+            58,
+        );
+        // width 16 puntos son 2 bytes por fila, no 16.
+        const header = indexOf(bytes, [...RASTER, 0x02, 0x00, 0x02, 0x00]);
+
+        expect(header).toBeGreaterThan(-1);
+        expect(Array.from(bytes.slice(header + 8, header + 12))).toEqual([
+            0b10000000, 0b00000000, 0b00000001, 0b00000001,
+        ]);
+    });
+
+    it('omite un logo con menos bytes de los que pide', () => {
+        const bytes = renderTicket({
+            business: {
+                name: 'Aurora',
+                logo: { width: 16, height: 2, data: Buffer.from([1]).toString('base64') },
+            },
+        });
+
+        expect(indexOf(bytes, RASTER)).toBe(-1);
+    });
+});
